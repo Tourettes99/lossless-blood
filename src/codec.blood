@@ -1,0 +1,273 @@
+namespace bloodcamg
+
+// Fast Pure-Blood PNG & APNG Encoder (256-entry CRC32 LUT!) + FFmpeg MP4/GIF/WebM Exporter
+
+@overflow(wrap)
+priv fn make_crc_table() -> Vec<u32> {
+    let tbl = Vec.with_capacity<u32>(256)
+    for n in 0..256u32 {
+        let c = n
+        for _ in 0..8u64 {
+            if (c & 1) != 0 {
+                c = 0xedb88320u32 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+        }
+        tbl.push(c)
+    }
+    tbl
+}
+
+@overflow(wrap)
+priv fn crc32_lut(crc_in: u32, data: [u8], tbl: [u32]) -> u32 {
+    let c = crc_in
+    for i in 0..data.len() {
+        let idx = ((c ^ data[i].to_u32()) & 0xffu32).to_u64()
+        c = tbl[idx] ^ (c >> 8)
+    }
+    c
+}
+
+pub fn crc32_bytes(data: [u8]) -> u32 {
+    let tbl = make_crc_table()
+    crc32_lut(0xffffffffu32, data, tbl.view_of()) ^ 0xffffffffu32
+}
+
+priv fn push_chunk(mut out: std.bytes.Bytes, tag: [u8], payload: [u8], tbl: [u32]) {
+    out.push_u32_be(payload.len().to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(payload)
+    let crc = crc32_lut(0xffffffffu32, tag, tbl)
+    crc = crc32_lut(crc, payload, tbl)
+    out.push_u32_be(crc ^ 0xffffffffu32)
+}
+
+@overflow(wrap)
+priv fn build_zlib_bgra_as_rgba(w: u32, h: u32, bgra: [u8]) -> Vec<u8> {
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let row_bytes = wu * 4
+    let raw_len = hu * (row_bytes + 1)
+    let raw = std.bytes.Bytes.with_capacity(raw_len)
+    let s1: u32 = 1
+    let s2: u32 = 0
+    let modulo: u32 = 65521
+
+    for y in 0..hu {
+        raw.push_byte(0u8)
+        s2 = s2 + s1
+        if s2 >= modulo { s2 = s2 - modulo }
+        let base = y * row_bytes
+        for x in 0..wu {
+            let off = base + x * 4
+            let b = bgra[off]
+            let g = bgra[off + 1]
+            let r = bgra[off + 2]
+            let a = bgra[off + 3]
+            raw.push_byte(r)
+            raw.push_byte(g)
+            raw.push_byte(b)
+            raw.push_byte(a)
+
+            s1 = s1 + r.to_u32(); if s1 >= modulo { s1 = s1 - modulo }; s2 = s2 + s1; if s2 >= modulo { s2 = s2 - modulo }
+            s1 = s1 + g.to_u32(); if s1 >= modulo { s1 = s1 - modulo }; s2 = s2 + s1; if s2 >= modulo { s2 = s2 - modulo }
+            s1 = s1 + b.to_u32(); if s1 >= modulo { s1 = s1 - modulo }; s2 = s2 + s1; if s2 >= modulo { s2 = s2 - modulo }
+            s1 = s1 + a.to_u32(); if s1 >= modulo { s1 = s1 - modulo }; s2 = s2 + s1; if s2 >= modulo { s2 = s2 - modulo }
+        }
+    }
+
+    let max_blk: u64 = 65535
+    let blocks = if raw_len == 0 { 1 } else { (raw_len + max_blk - 1) / max_blk }
+    let z = std.bytes.Bytes.with_capacity(raw_len + blocks * 5 + 6)
+    z.push_byte(0x78)
+    z.push_byte(0x01)
+    let pos: u64 = 0
+    while pos < raw.len() {
+        let rem = raw.len() - pos
+        let take = std.num.min(rem, max_blk)
+        let is_last: u8 = if pos + take == raw.len() { 1 } else { 0 }
+        let t16 = take.to_u16()
+        z.push_byte(is_last)
+        z.push_u16_le(t16)
+        z.push_u16_le(t16 ^ 0xffffu16)
+        z.push_bytes(raw.view_range(pos, pos + take))
+        pos = pos + take
+    }
+    z.push_u32_be((s2 << 16) | s1)
+    z.into_vec()
+}
+
+pub fn encode_png_from_bgra(w: u32, h: u32, bgra: [u8]) -> Vec<u8> {
+    let tbl = make_crc_table()
+    let out = std.bytes.Bytes.with_capacity(w.to_u64() * h.to_u64() * 4 + 256)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(w)
+    ihdr.push_u32_be(h)
+    ihdr.push_byte(8) // bit depth
+    ihdr.push_byte(6) // RGBA
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    push_chunk(mut out, b"IHDR", ihdr.view_of(), tbl.view_of())
+    let z = build_zlib_bgra_as_rgba(w, h, bgra)
+    push_chunk(mut out, b"IDAT", z.view_of(), tbl.view_of())
+    push_chunk(mut out, b"IEND", b"", tbl.view_of())
+    out.into_vec()
+}
+
+pub fn encode_apng_from_bgra_frames(w: u32, h: u32, frames: Vec<Vec<u8>>, fps: u32) -> Vec<u8> {
+    if frames.len() == 0 { return Vec.new<u8>() }
+    let tbl = make_crc_table()
+    let safe_fps = std.num.max(fps, 1).to_u16()
+    let out = std.bytes.Bytes.with_capacity(frames.len() * (w.to_u64() * h.to_u64() * 4 + 128) + 256)
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(w)
+    ihdr.push_u32_be(h)
+    ihdr.push_byte(8)
+    ihdr.push_byte(6)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    push_chunk(mut out, b"IHDR", ihdr.view_of(), tbl.view_of())
+
+    let actl = std.bytes.Bytes.with_capacity(8)
+    actl.push_u32_be(frames.len().to_u32())
+    actl.push_u32_be(0)
+    push_chunk(mut out, b"acTL", actl.view_of(), tbl.view_of())
+
+    let seq: u32 = 0
+    for i in 0..frames.len() {
+        let fctl = std.bytes.Bytes.with_capacity(26)
+        fctl.push_u32_be(seq); seq = seq + 1
+        fctl.push_u32_be(w)
+        fctl.push_u32_be(h)
+        fctl.push_u32_be(0)
+        fctl.push_u32_be(0)
+        fctl.push_u16_be(1)
+        fctl.push_u16_be(safe_fps)
+        fctl.push_byte(0)
+        fctl.push_byte(0)
+        push_chunk(mut out, b"fcTL", fctl.view_of(), tbl.view_of())
+
+        let z = build_zlib_bgra_as_rgba(w, h, frames[i].view_of())
+        if i == 0 {
+            push_chunk(mut out, b"IDAT", z.view_of(), tbl.view_of())
+        } else {
+            let fdat = std.bytes.Bytes.with_capacity(z.len() + 4)
+            fdat.push_u32_be(seq); seq = seq + 1
+            fdat.push_bytes(z.view_of())
+            push_chunk(mut out, b"fdAT", fdat.view_of(), tbl.view_of())
+        }
+    }
+    push_chunk(mut out, b"IEND", b"", tbl.view_of())
+    out.into_vec()
+}
+
+pub struct ExportResult {
+    ok: bool,
+    output_path: str,
+    format: str,
+    frames: u32,
+    elapsed_ms: f64,
+    used_gpu_frames: u32,
+    used_cpu_frames: u32,
+    used_ram_hits: u32,
+    message: str,
+}
+
+pub fn export_project_video(
+    p: Project,
+    out_path: str,
+    format: str,
+    engine_mode: u32
+) -> ExportResult needs { CamgPal, std.tasks.Tasks, std.sys.Fs } {
+    let t0 = CamgPal.camg_now_ns()
+    let frames = total_frames(p)
+    let fps = std.num.max(p.fps, 1)
+    let frame_bytes = p.width.to_u64() * p.height.to_u64() * 4
+    let buf = Vec.filled<u8>(frame_bytes, 0u8)
+
+    let fmt = format.trim()
+    let gpu_cnt: u32 = 0
+    let cpu_cnt: u32 = 0
+    let ram_cnt: u32 = 0
+
+    // Ensure parent dir exists
+    try {
+        let dir = std.path.parent(out_path)?
+        if dir.len() > 0 {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+    } catch { _ => () }
+
+    let use_ffmpeg = fmt == "mp4" || fmt == "gif" || fmt == "webm"
+    let ff_opt: Option<str> = if use_ffmpeg { ffmpeg_exe_path() } else { Option.None }
+
+    if ff_opt is .Some(ff_exe) {
+        let cmd = match fmt {
+            "gif" => "\"${ff_exe}\" -y -loglevel error -f rawvideo -pix_fmt bgra -s ${p.width}x${p.height} -r ${fps} -i - -vf \"split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse\" \"${out_path}\"",
+            "webm" => "\"${ff_exe}\" -y -loglevel error -f rawvideo -pix_fmt bgra -s ${p.width}x${p.height} -r ${fps} -i - -c:v libvpx-vp9 -crf 30 -b:v 0 -pix_fmt yuv420p \"${out_path}\"",
+            _ => "\"${ff_exe}\" -y -loglevel error -f rawvideo -pix_fmt bgra -s ${p.width}x${p.height} -r ${fps} -i - -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -movflags +faststart \"${out_path}\"",
+        }
+        let cb: [u8] = cmd
+        if CamgPal.camg_ffmpeg_open(cb, cb.len()) == 0 {
+            for i in 0..frames {
+                let t = i.to_f64() / fps.to_f64()
+                let st = render_frame_hybrid(p, t, engine_mode, true, mut buf)
+                if st.cache_hit { ram_cnt = ram_cnt + 1 }
+                else if st.backend == "GPU" { gpu_cnt = gpu_cnt + 1 }
+                else { cpu_cnt = cpu_cnt + 1 }
+                let _ = CamgPal.camg_ffmpeg_write(buf, frame_bytes)
+            }
+            let rc = CamgPal.camg_ffmpeg_close()
+            let elapsed = (CamgPal.camg_now_ns() - t0).to_f64() / 1_000_000.0
+            return ExportResult {
+                ok: rc == 0,
+                output_path: out_path.clone(),
+                format: fmt,
+                frames,
+                elapsed_ms: elapsed,
+                used_gpu_frames: gpu_cnt,
+                used_cpu_frames: cpu_cnt,
+                used_ram_hits: ram_cnt,
+                message: if rc == 0 { "Exported ${frames} frames to ${out_path} in ${elapsed.to_i64()}ms!" } else { "FFmpeg returned code ${rc}" },
+            }
+        }
+    }
+
+    // Pure-Blood APNG fallback (zero external deps!)
+    let apng_path = if use_ffmpeg { "${out_path}.apng" } else { out_path.clone() }
+    let kept = Vec.with_capacity<Vec<u8>>(frames.to_u64())
+    for i in 0..frames {
+        let t = i.to_f64() / fps.to_f64()
+        let fbuf = Vec.filled<u8>(frame_bytes, 0u8)
+        let st = render_frame_hybrid(p, t, engine_mode, true, mut fbuf)
+        if st.cache_hit { ram_cnt = ram_cnt + 1 }
+        else if st.backend == "GPU" { gpu_cnt = gpu_cnt + 1 }
+        else { cpu_cnt = cpu_cnt + 1 }
+        kept.push(move fbuf)
+    }
+    let data = encode_apng_from_bgra_frames(p.width, p.height, kept, fps)
+    let ok = try {
+        std.sys.Fs.write(apng_path, data)?
+        true
+    } catch {
+        _ => false,
+    }
+    let elapsed = (CamgPal.camg_now_ns() - t0).to_f64() / 1_000_000.0
+    ExportResult {
+        ok,
+        output_path: apng_path,
+        format: "apng",
+        frames,
+        elapsed_ms: elapsed,
+        used_gpu_frames: gpu_cnt,
+        used_cpu_frames: cpu_cnt,
+        used_ram_hits: ram_cnt,
+        message: if ok { "Exported pure-Blood APNG (${frames} frames) in ${elapsed.to_i64()}ms!" } else { "Failed writing APNG file" },
+    }
+}

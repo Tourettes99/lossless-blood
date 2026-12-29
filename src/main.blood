@@ -1,0 +1,228 @@
+namespace bloodcamg
+
+// BloodCAMG v1.0 — Computer-Aided Motion Graphics in Blood
+// Hybrid GPU (D3D11 HLSL 5.0) + Multi-Core CPU (PoolTasks) + VirtualAlloc RAM Offload + MCP
+
+priv fn println_out(s: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("${s}\n")? } catch { _ => () }
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    println_out("Lossless Blood v1.1.0 — 2D Motion Graphics Studio in Blood")
+    println_out("Hybrid D3D11 GPU + Multi-Core CPU + RAM Offload Cache + MCP 2024-11-05")
+    println_out("")
+    println_out("Usage:")
+    println_out("  bloodcamg                         Open the Lossless Blood Studio GUI")
+    println_out("  bloodcamg --mcp                   Run MCP JSON-RPC 2.0 server over stdio")
+    println_out("  bloodcamg --demo <out.mp4>        Render showcase motion video (MP4/APNG/GIF)")
+    println_out("  bloodcamg --template <name>       blood_pulse|neon_pulse|space_party|happy_hearts|techno_wave|sticker_dance|magic_random")
+    println_out("  bloodcamg --shot <out.bmp>        Open Studio, render UI snapshot, exit")
+    println_out("  bloodcamg --frame <out.png>       Render single high-res frame PNG & print stats")
+    println_out("  bloodcamg --bench                 Benchmark GPU vs Multi-Core CPU vs RAM Cache")
+    println_out("  bloodcamg --project <file>        Load/sync a .camg.json project (live MCP hot-reload!)")
+    println_out("  bloodcamg --gpu | --cpu | --auto  Select render engine mode")
+    println_out("  bloodcamg --ram-mb <N>            RAM offload cache budget in MB (default: 512)")
+    println_out("  bloodcamg --frames <N>            Auto-exit GUI after N frames")
+    println_out("  bloodcamg --size <WxH>            Initial Studio window size (e.g. 1920x1080 or 2560x1080)")
+    println_out("  bloodcamg --self-test             Run built-in pipeline verification checks")
+}
+
+priv fn run_benchmark(tmpl: str, ram_mb: u32) needs { CamgPal, std.tasks.Tasks, std.sys.Stdio } {
+    CamgPal.camg_ram_set_budget_mb(ram_mb)
+    CamgPal.camg_ram_clear()
+    let p = build_template(tmpl, 960, 540)
+    let buf = Vec.filled<u8>(960u64 * 540u64 * 4, 0u8)
+
+    let gname = gpu_adapter_name()
+    let vram = CamgPal.camg_gpu_vram_bytes() / (1024u64 * 1024u64)
+    let cpus = CamgPal.camg_cpu_count()
+    let sys_ram = CamgPal.camg_total_ram_bytes() / (1024u64 * 1024u64)
+    println_out("=== BloodCAMG Hybrid Render Benchmark (960x540, template=${tmpl}) ===")
+    println_out("Hardware: GPU=${gname} (${vram} MB VRAM) | CPU=${cpus} threads | RAM=${sys_ram} MB (Cache Budget=${ram_mb} MB)")
+
+    // Warmup GPU shader compile
+    let _ = render_frame_hybrid(p, 0.0, ENGINE_GPU, false, mut buf)
+
+    // 1. GPU Direct3D 11 HLSL 5.0 (20 frames)
+    let t0 = CamgPal.camg_now_ns()
+    for i in 0..20u32 {
+        let _ = render_frame_hybrid(p, i.to_f64() * 0.1, ENGINE_GPU, true, mut buf)
+    }
+    let gpu_ms = (CamgPal.camg_now_ns() - t0).to_f64() / 1_000_000.0
+    println_out("1. GPU (D3D11 HLSL 5.0) : 20 frames in ${gpu_ms} ms (${gpu_ms / 20.0} ms/frame)")
+
+    // 2. RAM Offload Cache (same 20 frames — ZERO GPU/CPU raster!)
+    let t1 = CamgPal.camg_now_ns()
+    for i in 0..20u32 {
+        let _ = render_frame_hybrid(p, i.to_f64() * 0.1, ENGINE_AUTO, true, mut buf)
+    }
+    let ram_ms = (CamgPal.camg_now_ns() - t1).to_f64() / 1_000_000.0
+    let st6 = Vec.filled<u64>(6, 0u64)
+    CamgPal.camg_ram_stats(mut st6)
+    let used_mb = st6[0].to_f64() / (1024.0 * 1024.0)
+    println_out("2. RAM Offload Cache    : 20 frames in ${ram_ms} ms (${ram_ms / 20.0} ms/frame) | Used=${used_mb} MB | Hits=${st6[3]}")
+
+    // 3. Multi-Core CPU (Pure Blood PoolTasks parallel bands, 5 frames)
+    let t2 = CamgPal.camg_now_ns()
+    for i in 0..5u32 {
+        let _ = render_frame_hybrid(p, i.to_f64() * 0.1, ENGINE_CPU, false, mut buf)
+    }
+    let cpu_ms = (CamgPal.camg_now_ns() - t2).to_f64() / 1_000_000.0
+    println_out("3. CPU (Blood PoolTasks):  5 frames in ${cpu_ms} ms (${cpu_ms / 5.0} ms/frame)")
+}
+
+priv fn run_self_test() -> u8 needs { CamgPal, std.tasks.Tasks, std.sys.Stdio } {
+    let p = build_template("bouncy_hello", 320, 180)
+    let json = encode_project_json(p)
+    let .Some(p2) = decode_project_json(json) else {
+        println_out("FAIL: JSON round-trip")
+        return 1
+    }
+    if p2.layers.len() != p.layers.len() {
+        println_out("FAIL: layer count mismatch")
+        return 1
+    }
+    CamgPal.camg_ram_set_budget_mb(64)
+    CamgPal.camg_ram_clear()
+    let buf = Vec.filled<u8>(320u64 * 180u64 * 4, 0u8)
+    let st1 = render_frame_hybrid(p, 0.5, ENGINE_AUTO, true, mut buf)
+    let st2 = render_frame_hybrid(p, 0.5, ENGINE_AUTO, true, mut buf)
+    if !st2.cache_hit {
+        println_out("FAIL: expected RAM cache hit on second identical frame")
+        return 1
+    }
+    let png = encode_png_from_bgra(320, 180, buf.view_of())
+    if png.len() < 100 || png[0] != 0x89u8 {
+        println_out("FAIL: invalid PNG output")
+        return 1
+    }
+    println_out("PASS: BloodCAMG self-test OK! (first=${st1.backend} ${st1.total_ms}ms, second=${st2.backend} ${st2.total_ms}ms, png=${png.len()} bytes)")
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, CamgPal } {
+        let args = std.os.args()
+        let mode = "gui"
+        let out_path = ""
+        let tmpl = "blood_pulse"
+        let proj_path = "live_project.camg.json"
+        let engine_mode = ENGINE_AUTO
+        let ram_mb: u32 = 512
+        let max_frames: u32 = 0
+        let shot_path = ""
+        let init_w: i32 = 1440
+        let init_h: i32 = 860
+
+        let i: u64 = 0
+        while i < args.len() {
+            let a = args[i].clone()
+            match a {
+                "--help" | "-h" => { print_usage(); return 0 },
+                "--mcp" => { mode = "mcp" },
+                "--gui" => { mode = "gui" },
+                "--bench" => { mode = "bench" },
+                "--self-test" => { mode = "self-test" },
+                "--gpu" => { engine_mode = ENGINE_GPU },
+                "--cpu" => { engine_mode = ENGINE_CPU },
+                "--auto" => { engine_mode = ENGINE_AUTO },
+                "--ram" => { engine_mode = ENGINE_RAM },
+                "--demo" => {
+                    mode = "demo"
+                    if i + 1 < args.len() { i = i + 1; out_path = args[i].clone() }
+                },
+                "--frame" => {
+                    mode = "frame"
+                    if i + 1 < args.len() { i = i + 1; out_path = args[i].clone() }
+                },
+                "--shot" => {
+                    if i + 1 < args.len() { i = i + 1; shot_path = args[i].clone() }
+                    if max_frames == 0 { max_frames = 12 }
+                },
+                "--template" => {
+                    if i + 1 < args.len() { i = i + 1; tmpl = args[i].clone() }
+                },
+                "--project" => {
+                    if i + 1 < args.len() { i = i + 1; proj_path = args[i].clone() }
+                },
+                "--ram-mb" => {
+                    if i + 1 < args.len() {
+                        i = i + 1
+                        ram_mb = (try { std.num.parse_u64(args[i])? } catch { _ => 512u64 }).to_u32()
+                    }
+                },
+                "--frames" => {
+                    if i + 1 < args.len() {
+                        i = i + 1
+                        max_frames = (try { std.num.parse_u64(args[i])? } catch { _ => 0u64 }).to_u32()
+                    }
+                },
+                "--size" => {
+                    if i + 1 < args.len() {
+                        i = i + 1
+                        let parts = args[i].split("x")
+                        if parts.len() == 2 {
+                            init_w = (try { std.num.parse_u64(parts[0])? } catch { _ => 1440u64 }).to_i32()
+                            init_h = (try { std.num.parse_u64(parts[1])? } catch { _ => 860u64 }).to_i32()
+                        }
+                    }
+                },
+                _ => {
+                    if out_path.len() == 0 { out_path = a }
+                },
+            }
+            i = i + 1
+        }
+
+        match mode {
+            "self-test" => run_self_test(),
+            "bench" => { run_benchmark(tmpl, ram_mb); 0 },
+            "mcp" => {
+                CamgPal.camg_ram_set_budget_mb(ram_mb)
+                let srv = make_mcp_server(proj_path, engine_mode)
+                run_mcp_stdio(mut srv)
+                0
+            },
+            "frame" => {
+                CamgPal.camg_ram_set_budget_mb(ram_mb)
+                let p = if tmpl == "magic_random" { build_magic_random(42, 960, 540) } else { build_template(tmpl, 960, 540) }
+                let buf = Vec.filled<u8>(p.width.to_u64() * p.height.to_u64() * 4, 0u8)
+                let st = render_frame_hybrid(p, 0.85, engine_mode, true, mut buf)
+                let png = encode_png_from_bgra(p.width, p.height, buf.view_of())
+                let dst = if out_path.len() > 0 { out_path } else { "output/frame.png" }
+                try {
+                    let dir = std.path.parent(dst)?
+                    if dir.len() > 0 { std.sys.Fs.make_dir_all(dir)? }
+                } catch { _ => () }
+                let ok = try { std.sys.Fs.write(dst, png)?; true } catch { _ => false }
+                println_out("Rendered ${dst} via ${st.backend} (${st.gpu_name}) in ${st.total_ms} ms | RAM=${st.ram_used_mb}MB | ok=${ok}")
+                if ok { 0 } else { 1 }
+            },
+            "demo" => {
+                CamgPal.camg_ram_set_budget_mb(ram_mb)
+                let p = if tmpl == "magic_random" { build_magic_random(42, 960, 540) } else { build_template(tmpl, 960, 540) }
+                let dst = if out_path.len() > 0 { out_path } else { "output/lossless_blood_demo.mp4" }
+                let fmt = if dst.ends_with(".gif") { "gif" } else if dst.ends_with(".webm") { "webm" } else if dst.ends_with(".apng") { "apng" } else { "mp4" }
+                let res = export_project_video(p, dst, fmt, engine_mode)
+                println_out("${res.message} | GPU=${res.used_gpu_frames} CPU=${res.used_cpu_frames} RAM_HITS=${res.used_ram_hits}")
+                if res.ok { 0 } else { 1 }
+            },
+            _ => {
+                let p = if (try { std.sys.Fs.exists(proj_path)? } catch { _ => false }) {
+                    match load_project_file(proj_path) {
+                        .Some(loaded) => loaded,
+                        .None => build_template(tmpl, 960, 540),
+                    }
+                } else {
+                    if tmpl == "magic_random" { build_magic_random(42, 960, 540) } else { build_template(tmpl, 960, 540) }
+                }
+                let st = make_studio_state(move p, proj_path, engine_mode, ram_mb)
+                if init_w > 640 && init_h > 480 {
+                    st.win_w = init_w
+                    st.win_h = init_h
+                }
+                run_studio_loop(mut st, max_frames, shot_path)
+            },
+        }
+    }
+}

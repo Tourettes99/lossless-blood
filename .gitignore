@@ -1,0 +1,42 @@
+# Compiled binaries & build artifacts
+*.exe
+*.obj
+*.o
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.dll
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Scratch / OS files
+*.bmp
+*.tmp
+Thumbs.db
+.DS_Store
+
+# Output directory: ignore scratch renders & large uncompressed frames,
+# keep curated showcase MP4s, lightweight previews, and scene scripts
+output/*
+!output/*.bvec.json
+!output/lossless_blood_commercial.camg.json
+!output/lossless_blood_enterprise.camg.json
+!output/lossless_blood_mosaic.camg.json
+!output/lossless_blood_explainer_2min.mp4
+!output/live_blood_mosaic.mp4
+!output/lossless_blood_mosaic.mp4
+!output/lossless_blood_enterprise.mp4
+!output/lossless_blood_commercial.mp4
+!output/lossless_blood_demo.mp4
+!output/studio_1440.png
+!output/studio_1920.png
+!output/studio_commercial.png
+!output/studio_ui.png
+!output/studio_wide.png
+!output/verify_mp4_ch04.png
+!output/verify_mp4_ch07.png
+!output/verify_mp4_ch10.png

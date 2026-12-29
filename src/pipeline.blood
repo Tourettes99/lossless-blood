@@ -1,0 +1,158 @@
+namespace bloodcamg
+
+// Unified Hybrid Render Pipeline:
+//   1. Evaluate Scene & compute 64-bit FNV-1a canonical Frame Hash (Blood CPU)
+//   2. Check VirtualAlloc RAM Offload Cache (0.1ms instant hit!)
+//   3. Render via Direct3D 11 Hardware GPU (HLSL 5.0) OR Multi-Core Blood CPU (`PoolTasks`)
+//   4. Composite crisp TrueType typography onto BGRA32 buffer
+//   5. Store frame back into bounded LRU RAM Offload Cache for instant scrubbing & export!
+
+pub struct RenderStats {
+    backend: str,        // "RAM" | "GPU" | "CPU"
+    eval_ms: f64,
+    render_ms: f64,
+    total_ms: f64,
+    ram_used_mb: f64,
+    ram_budget_mb: f64,
+    ram_slots: u64,
+    ram_hit_pct: f64,
+    ram_evicts: u64,
+    cpu_threads: u32,
+    gpu_name: str,
+    gpu_vram_mb: u64,
+    frame_hash: u64,
+    cache_hit: bool,
+}
+
+pub fn refresh_ram_telemetry(mut st: RenderStats) needs { CamgPal } {
+    let s6 = Vec.filled<u64>(6, 0u64)
+    CamgPal.camg_ram_stats(mut s6)
+    st.ram_used_mb = s6[0].to_f64() / (1024.0 * 1024.0)
+    st.ram_budget_mb = s6[1].to_f64() / (1024.0 * 1024.0)
+    st.ram_slots = s6[2]
+    let hits = s6[3]
+    let misses = s6[4]
+    let total = hits + misses
+    st.ram_hit_pct = if total > 0 { (hits.to_f64() * 100.0) / total.to_f64() } else { 0.0 }
+    st.ram_evicts = s6[5]
+}
+
+pub fn render_frame_hybrid(
+    p: Project,
+    time_s: f64,
+    engine_mode: u32,
+    use_ram_cache: bool,
+    mut out_bgra: [u8]
+) -> RenderStats needs { CamgPal, std.tasks.Tasks } {
+    let t0 = CamgPal.camg_now_ns()
+    let ef = evaluate_frame(p, time_s)
+    let t1 = CamgPal.camg_now_ns()
+    let frame_idx = (clamp_f64(time_s, 0.0, p.duration_s) * p.fps.to_f64() + 0.5).to_u32()
+
+    let gpu_ok = CamgPal.camg_gpu_available() != 0
+    let gname = gpu_adapter_name()
+    let vram_mb = CamgPal.camg_gpu_vram_bytes() / (1024u64 * 1024u64)
+    let threads = CamgPal.camg_cpu_count()
+
+    let backend = "CPU"
+    let hit = false
+
+    // Stage 1: RAM Offload Cache lookup (instant 0ms scrub/loop!)
+    if use_ram_cache && engine_mode != ENGINE_CPU && engine_mode != ENGINE_GPU {
+        if CamgPal.camg_ram_get(ef.frame_hash, ef.width, ef.height, mut out_bgra) != 0 {
+            backend = "RAM"
+            hit = true
+        }
+    } else if use_ram_cache && engine_mode == ENGINE_RAM {
+        if CamgPal.camg_ram_get(ef.frame_hash, ef.width, ef.height, mut out_bgra) != 0 {
+            backend = "RAM"
+            hit = true
+        }
+    }
+
+    // Stage 2: GPU (D3D11 HLSL 5.0) or Multi-Core CPU (Blood PoolTasks)
+    if !hit {
+        let want_gpu = (engine_mode == ENGINE_GPU || engine_mode == ENGINE_AUTO || engine_mode == ENGINE_RAM) && gpu_ok
+        let gpu_done = false
+        if want_gpu {
+            let params = pack_gpu_params(ef)
+            let (glayers, lcount) = pack_gpu_layers(ef)
+            let rc = CamgPal.camg_gpu_render_bgra(
+                ef.width, ef.height,
+                params, params.len().to_u32(),
+                glayers, lcount,
+                mut out_bgra
+            )
+            if rc == 0 {
+                gpu_done = true
+                backend = "GPU"
+            }
+        }
+        if !gpu_done {
+            render_frame_cpu_bgra(ef, mut out_bgra)
+            backend = "CPU"
+        }
+
+        // Stage 3: Crisp anti-aliased TrueType text layers composited cleanly into BGRA buffer
+        let wf = ef.width.to_f32()
+        let hf = ef.height.to_f32()
+        for i in 0..ef.layers.len() {
+            let l = ef.layers[i]
+            if l.kind == SHAPE_TEXT && l.text.len() > 0 {
+                let tb: [u8] = l.text
+                let cx = (l.x.to_f32()) * wf
+                let cy = (l.y.to_f32()) * hf
+                let sz = (l.h.to_f32() * 1.18f32) * hf
+                CamgPal.camg_draw_text_bgra(
+                    mut out_bgra, ef.width, ef.height,
+                    tb, tb.len(),
+                    cx, cy, sz,
+                    l.color.r, l.color.g, l.color.b,
+                    l.opacity.to_f32(), l.glow.to_f32()
+                )
+            }
+        }
+
+        // Stage 4: Save finished frame into bounded LRU RAM Offload Pool
+        if use_ram_cache {
+            CamgPal.camg_ram_put(ef.frame_hash, frame_idx, ef.width, ef.height, out_bgra)
+        }
+    }
+
+    let t2 = CamgPal.camg_now_ns()
+    let st = RenderStats {
+        backend,
+        eval_ms: (t1 - t0).to_f64() / 1_000_000.0,
+        render_ms: (t2 - t1).to_f64() / 1_000_000.0,
+        total_ms: (t2 - t0).to_f64() / 1_000_000.0,
+        ram_used_mb: 0.0,
+        ram_budget_mb: 0.0,
+        ram_slots: 0,
+        ram_hit_pct: 0.0,
+        ram_evicts: 0,
+        cpu_threads: threads,
+        gpu_name: gname,
+        gpu_vram_mb: vram_mb,
+        frame_hash: ef.frame_hash,
+        cache_hit: hit,
+    }
+    refresh_ram_telemetry(mut st)
+    st
+}
+
+// Pre-render N frames into RAM Offload Cache for instant buttery playback
+pub fn prerender_range_to_ram(p: Project, start_frame: u32, count: u32, engine_mode: u32) -> u32 needs { CamgPal, std.tasks.Tasks } {
+    let total = total_frames(p)
+    let buf = Vec.filled<u8>(p.width.to_u64() * p.height.to_u64() * 4, 0u8)
+    let done: u32 = 0
+    for i in 0..count {
+        let fi = (start_frame + i) % total
+        let t = fi.to_f64() / (if p.fps > 0 { p.fps.to_f64() } else { 30.0 })
+        let ef = evaluate_frame(p, t)
+        if CamgPal.camg_ram_has_frame(fi, ef.frame_hash) == 0 {
+            let _ = render_frame_hybrid(p, t, engine_mode, true, mut buf)
+            done = done + 1
+        }
+    }
+    done
+}

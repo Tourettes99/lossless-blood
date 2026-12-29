@@ -1,0 +1,359 @@
+namespace bloodcamg
+
+// Multi-Core Parallel CPU Rasterizer in Pure Blood!
+// Uses `std.tasks.PoolTasks` + `par_for_chunks_mut` to render disjoint horizontal bands
+// across ALL CPU cores simultaneously, matching the D3D11 HLSL 5.0 SDF shaders!
+
+priv fn fract_f64(x: f64) -> f64 {
+    x - x.floor()
+}
+
+priv fn hash21(px: f64, py: f64) -> f64 {
+    let a = fract_f64(px * 123.34)
+    let b = fract_f64(py * 456.21)
+    let d = a * (a + 45.32) + b * (b + 45.32)
+    fract_f64((a + d) * (b + d))
+}
+
+priv fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = clamp01((x - e0) / (e1 - e0))
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn sd_round_box(px: f64, py: f64, bx: f64, by: f64, r: f64) -> f64 {
+    let qx = px.abs() - bx + r
+    let qy = py.abs() - by + r
+    let ox = if qx > 0.0 { qx } else { 0.0 }
+    let oy = if qy > 0.0 { qy } else { 0.0 }
+    let outside = (ox * ox + oy * oy).sqrt()
+    let m = if qx > qy { qx } else { qy }
+    let inside = if m < 0.0 { m } else { 0.0 }
+    outside + inside - r
+}
+
+priv fn sd_star5(px_in: f64, py_in: f64, r: f64, rf: f64) -> f64 {
+    let k1x = 0.809016994375
+    let k1y = -0.587785252292
+    let k2x = -k1x
+    let k2y = k1y
+    let px = px_in.abs()
+    let py = py_in
+    let d1 = k1x * px + k1y * py
+    if d1 > 0.0 {
+        px = px - 2.0 * d1 * k1x
+        py = py - 2.0 * d1 * k1y
+    }
+    let d2 = k2x * px + k2y * py
+    if d2 > 0.0 {
+        px = px - 2.0 * d2 * k2x
+        py = py - 2.0 * d2 * k2y
+    }
+    px = px.abs()
+    py = py - r
+    let bax = rf * (-k1y)
+    let bay = rf * k1x - 1.0
+    let baa = bax * bax + bay * bay
+    let h = clamp_f64((px * bax + py * bay) / baa, 0.0, r)
+    let dx = px - bax * h
+    let dy = py - bay * h
+    let cross = py * bax - px * bay
+    let sgn = if cross < 0.0 { -1.0 } else { 1.0 }
+    (dx * dx + dy * dy).sqrt() * sgn
+}
+
+priv fn sd_heart(px_in: f64, py_in: f64) -> f64 {
+    let px = px_in.abs()
+    let py = -py_in + 0.48
+    if py + px > 1.0 {
+        let dx = px - 0.25
+        let dy = py - 0.75
+        (dx * dx + dy * dy).sqrt() - 0.35355339059
+    } else {
+        let d1x = px
+        let d1y = py - 1.0
+        let d1 = d1x * d1x + d1y * d1y
+        let m = (px + py) * 0.5
+        let mc = if m > 0.0 { m } else { 0.0 }
+        let d2x = px - mc
+        let d2y = py - mc
+        let d2 = d2x * d2x + d2y * d2y
+        let mn = if d1 < d2 { d1 } else { d2 }
+        let sgn = if px < py { -1.0 } else { 1.0 }
+        mn.sqrt() * sgn
+    }
+}
+
+priv fn sd_equi_tri(px_in: f64, py_in: f64, r: f64) -> f64 {
+    let k = 1.73205080757
+    let px = px_in.abs() - r
+    let py = -py_in + r / k
+    if px + k * py > 0.0 {
+        let nx = (px - k * py) * 0.5
+        let ny = (-k * px - py) * 0.5
+        px = nx
+        py = ny
+    }
+    px = px - clamp_f64(px, -2.0 * r, 0.0)
+    let sgn = if py < 0.0 { -1.0 } else { 1.0 }
+    -(px * px + py * py).sqrt() * sgn
+}
+
+priv fn sd_diamond(px: f64, py: f64, bx: f64, by: f64) -> f64 {
+    let mn = if bx < by { bx } else { by }
+    (px.abs() / bx + py.abs() / by - 1.0) * mn * 0.7071
+}
+
+// Render one row `y` (BGRA32) using exact same math as the HLSL 5.0 GPU shaders
+priv fn render_row_bgra(
+    y: u32,
+    w: u32,
+    h: u32,
+    f: EvalFrame,
+    mut row_bgra: [u8]
+) {
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let asp = wf / (if hf > 1.0 { hf } else { 1.0 })
+    let uv_y = (y.to_f64() + 0.5) / hf
+    let py_n = uv_y - 0.5
+    let t = f.time_s
+    let aa = 1.5 / (if hf > 1.0 { hf } else { 1.0 })
+
+    let bg0r = f.bg0.r.to_f64() / 255.0
+    let bg0g = f.bg0.g.to_f64() / 255.0
+    let bg0b = f.bg0.b.to_f64() / 255.0
+    let bg1r = f.bg1.r.to_f64() / 255.0
+    let bg1g = f.bg1.g.to_f64() / 255.0
+    let bg1b = f.bg1.b.to_f64() / 255.0
+    let ar = f.accent.r.to_f64() / 255.0
+    let ag = f.accent.g.to_f64() / 255.0
+    let ab = f.accent.b.to_f64() / 255.0
+
+    for x in 0..w {
+        let uv_x = (x.to_f64() + 0.5) / wf
+        let px_n = (uv_x - 0.5) * asp
+        let gk = clamp01(uv_y * 0.85 + uv_x * 0.25)
+        let cr = bg0r + (bg1r - bg0r) * gk
+        let cg = bg0g + (bg1g - bg0g) * gk
+        let cb = bg0b + (bg1b - bg0b) * gk
+
+        match f.bg_style {
+            BG_AURORA => {
+                let w1 = (uv_x * 5.0 + t * 1.1 + (uv_y * 3.0 - t * 0.7).sin()).sin() * 0.5 + 0.5
+                let b1 = smoothstep_f64(0.55, 0.0, (uv_y - (0.35 + 0.16 * (uv_x * 4.0 + t).sin())).abs())
+                let b2 = smoothstep_f64(0.55, 0.0, (uv_y - (0.62 + 0.14 * (uv_x * 3.2 - t * 0.9).cos())).abs())
+                cr = cr + ar * b1 * (0.28 + 0.22 * w1) + (bg1r * 0.5 + 0.125) * b2 * 0.32
+                cg = cg + ag * b1 * (0.28 + 0.22 * w1) + (bg1g * 0.5 + 0.475) * b2 * 0.32
+                cb = cb + ab * b1 * (0.28 + 0.22 * w1) + (bg1b * 0.5 + 0.425) * b2 * 0.32
+            },
+            BG_STARFIELD => {
+                cr = bg0r * 0.65 + (bg1r * 0.8 - bg0r * 0.65) * uv_y
+                cg = bg0g * 0.65 + (bg1g * 0.8 - bg0g * 0.65) * uv_y
+                cb = bg0b * 0.65 + (bg1b * 0.8 - bg0b * 0.65) * uv_y
+                let gx = uv_x * asp * 14.0 + t * 0.18
+                let gy = uv_y * 14.0 + t * 0.06
+                let hval = hash21(gx.floor(), gy.floor())
+                if hval > 0.58 {
+                    let fx = fract_f64(gx) - 0.5
+                    let fy = fract_f64(gy) - 0.5
+                    let d = (fx * fx + fy * fy).sqrt()
+                    let tw = 0.55 + 0.45 * (t * (2.5 + hval * 4.0) + hval * 20.0).sin()
+                    let s = smoothstep_f64(0.11, 0.02, d) * tw
+                    cr = cr + s * 1.05
+                    cg = cg + s * 0.98
+                    cb = cb + s * 0.90
+                }
+            },
+            BG_WAVES => {
+                for wi in 0..4u64 {
+                    let fi = wi.to_f64()
+                    let wy = 0.28 + fi * 0.18 + 0.06 * (uv_x * (5.0 + fi) + t * (1.2 + fi * 0.35) + fi).sin()
+                    if uv_y > wy {
+                        let k = (fi + 1.0) / 5.0
+                        let wr = bg0r + (ar - bg0r) * k
+                        let wg = bg0g + (ag - bg0g) * k
+                        let wb = bg0b + (ab - bg0b) * k
+                        cr = cr * 0.65 + wr * 0.35
+                        cg = cg * 0.65 + wg * 0.35
+                        cb = cb * 0.65 + wb * 0.35
+                    }
+                    let lg = (-(uv_y - wy).abs() * 70.0).exp() * 0.26
+                    cr = cr + ar * lg
+                    cg = cg + ag * lg
+                    cb = cb + ab * lg
+                }
+            },
+            BG_GRID => {
+                let gx = (fract_f64(uv_x * asp * 10.0 + t * 0.4 - 0.5) - 0.5).abs()
+                let gy = (fract_f64(uv_y * 10.0 + t * 0.4 - 0.5) - 0.5).abs()
+                if gx < 0.04 || gy < 0.04 {
+                    cr = cr + ar * 0.22
+                    cg = cg + ag * 0.22
+                    cb = cb + ab * 0.22
+                }
+            },
+            BG_SOLID => {
+                cr = bg0r; cg = bg0g; cb = bg0b
+            },
+            _ => {
+                let o1x = -0.35 * asp + 0.15 * (t * 0.7).cos()
+                let o1y = -0.18 + 0.12 * (t * 0.9).sin()
+                let d1 = (px_n - o1x) * (px_n - o1x) + (py_n - o1y) * (py_n - o1y)
+                let e1 = (-d1 * 2.2).exp() * 0.28
+                cr = cr + ar * e1; cg = cg + ag * e1; cb = cb + ab * e1
+            },
+        }
+
+        let vig = clamp01(1.0 - f.vignette * (px_n * px_n + py_n * py_n) * 0.65)
+        cr = clamp01(cr * vig)
+        cg = clamp01(cg * vig)
+        cb = clamp01(cb * vig)
+
+        // Composite SDF layers
+        for li in 0..f.layers.len() {
+            let l = f.layers[li]
+            if l.kind == SHAPE_TEXT { continue }
+            let dx = (uv_x - l.x) * asp
+            let dy = uv_y - l.y
+            let hw = if l.w > 0.005 { l.w } else { 0.005 }
+            let hh = if l.h > 0.005 { l.h } else { 0.005 }
+            let bound = (if hw > hh { hw } else { hh }) * 1.45 + l.glow * 0.28 + 0.10
+            if dx.abs() > bound || dy.abs() > bound { continue }
+
+            let cs = (-l.rot_rad).cos()
+            let sn = (-l.rot_rad).sin()
+            let lx = dx * cs - dy * sn
+            let ly = dx * sn + dy * cs
+            let r1 = l.color.r.to_f64() / 255.0
+            let g1 = l.color.g.to_f64() / 255.0
+            let b1 = l.color.b.to_f64() / 255.0
+            let r2 = l.color2.r.to_f64() / 255.0
+            let g2 = l.color2.g.to_f64() / 255.0
+            let b2 = l.color2.b.to_f64() / 255.0
+            let grad = clamp01(0.5 - ly / (2.0 * hh)) * 0.55
+            let lr = r1 + (r2 - r1) * grad
+            let lg = g1 + (g2 - g1) * grad
+            let lb = b1 + (b2 - b1) * grad
+            let mn = if hw < hh { hw } else { hh }
+
+            let dist = 10.0
+            match l.kind {
+                SHAPE_CIRCLE => {
+                    dist = (lx * lx + ly * ly).sqrt() - mn
+                },
+                SHAPE_RECT => {
+                    let rad = clamp_f64(l.extra, 0.01, mn * 0.85)
+                    dist = sd_round_box(lx, ly, hw, hh, rad)
+                },
+                SHAPE_STAR => {
+                    dist = sd_star5(lx, ly, mn * 0.96, 0.46)
+                },
+                SHAPE_HEART => {
+                    let sc = if mn * 1.65 > 0.01 { mn * 1.65 } else { 0.01 }
+                    dist = sd_heart(lx / sc, ly / sc) * sc
+                },
+                SHAPE_RING => {
+                    let th = if l.extra > 0.012 { l.extra } else { 0.012 }
+                    dist = ((lx * lx + ly * ly).sqrt() - mn).abs() - th
+                },
+                SHAPE_TRIANGLE => {
+                    dist = sd_equi_tri(lx, ly + hh * 0.10, mn * 0.88)
+                },
+                SHAPE_DIAMOND => {
+                    dist = sd_diamond(lx, ly, hw, hh)
+                },
+                SHAPE_WAVE => {
+                    let th = if l.extra > 0.014 { l.extra } else { 0.014 }
+                    let wy = ((lx / hw) * 4.5 + t * 4.2).sin() * hh * 0.45
+                    let d_line = (ly - wy).abs() - th
+                    let d_cap = lx.abs() - hw
+                    dist = if d_line > d_cap { d_line } else { d_cap }
+                },
+                SHAPE_SPARKLE => {
+                    let acc = 0.0
+                    for pi in 0..12u64 {
+                        let fi = pi.to_f64()
+                        let ang = fi * 2.39996 + l.extra * 1.7 + t * 0.7
+                        let ph = fract_f64(t * 0.75 + fi * 0.13 + l.extra * 0.07)
+                        let rd = ph * mn * 1.05
+                        let spx = ang.cos() * rd
+                        let spy = ang.sin() * rd
+                        let pr = 0.008 + (1.0 - ph) * mn * 0.12
+                        let sd = ((lx - spx) * (lx - spx) + (ly - spy) * (ly - spy)).sqrt() - pr
+                        let fval = smoothstep_f64(aa, -aa, sd) * (1.0 - ph * 0.7)
+                        if fval > acc { acc = fval }
+                    }
+                    let oa = clamp01(acc * l.opacity)
+                    if oa > 0.005 {
+                        cr = cr * (1.0 - oa) + r1 * oa
+                        cg = cg * (1.0 - oa) + g1 * oa
+                        cb = cb * (1.0 - oa) + b1 * oa
+                    }
+                    continue
+                },
+                _ => { continue },
+            }
+
+            let fill = smoothstep_f64(aa, -aa, dist)
+            let halo = if l.glow > 0.01 && dist > -aa {
+                let k = 26.0 - 17.0 * clamp01(l.glow)
+                (- (if dist > 0.0 { dist } else { 0.0 }) * k).exp() * l.glow * 0.65
+            } else { 0.0 }
+            let alpha = clamp01((fill + halo) * l.opacity)
+            if alpha > 0.003 {
+                let fr = r2 + (lr - r2) * fill
+                let fg = g2 + (lg - g2) * fill
+                let fb = b2 + (lb - b2) * fill
+                cr = cr * (1.0 - alpha) + fr * alpha
+                cg = cg * (1.0 - alpha) + fg * alpha
+                cb = cb * (1.0 - alpha) + fb * alpha
+            }
+        }
+
+        let off = x.to_u64() * 4
+        row_bgra[off] = clamp_u8(cb * 255.0)
+        row_bgra[off + 1] = clamp_u8(cg * 255.0)
+        row_bgra[off + 2] = clamp_u8(cr * 255.0)
+        row_bgra[off + 3] = 255
+    }
+}
+
+// Public Multi-Core CPU Parallel Render: splits frame into disjoint horizontal bands
+// across ALL CPU threads via `std.tasks.par_for_chunks_mut`!
+pub fn render_frame_cpu_bgra(f: EvalFrame, mut out_bgra: [u8]) needs { std.tasks.Tasks } {
+    let w = f.width
+    let h = f.height
+    let row_bytes = w.to_u64() * 4
+    let rows_per_chunk: u64 = 16
+    let chunk_bytes = row_bytes * rows_per_chunk
+    let total_need = row_bytes * h.to_u64()
+    if out_bgra.len() < total_need || w == 0 || h == 0 {
+        return
+    }
+
+    let fv = f
+    std.tasks.par_for_chunks_mut(mut out_bgra[0..total_need], chunk_bytes) { chunk_idx, mut band =>
+        let y_start = (chunk_idx * rows_per_chunk).to_u32()
+        let band_rows = (band.len() / row_bytes).to_u32()
+        for r in 0..band_rows {
+            let y = y_start + r
+            if y < h {
+                let off = r.to_u64() * row_bytes
+                render_row_bgra(y, w, h, fv, mut band[off..(off + row_bytes)])
+            }
+        }
+    }
+}
+
+// Single-threaded CPU render helper (used cleanly in pure unit tests without PoolTasks)
+pub fn render_frame_cpu_single_bgra(f: EvalFrame, mut out_bgra: [u8]) {
+    let w = f.width
+    let h = f.height
+    let row_bytes = w.to_u64() * 4
+    let total_need = row_bytes * h.to_u64()
+    if out_bgra.len() < total_need || w == 0 || h == 0 { return }
+    for y in 0..h {
+        let off = y.to_u64() * row_bytes
+        render_row_bgra(y, w, h, f, mut out_bgra[off..(off + row_bytes)])
+    }
+}

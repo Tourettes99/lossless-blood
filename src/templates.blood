@@ -1,0 +1,201 @@
+namespace bloodcamg
+
+// 6 Kid-Friendly 1-Click Magic Templates + Seeded Procedural Surprise Generator
+
+priv fn push_text(mut p: Project, text: str, x: f64, y: f64, h: f64, col: Color, motion: u32, speed: f64, glow: f64) -> u64 {
+    let id = p.next_id
+    p.next_id = id + 1
+    let l = make_default_layer(id, SHAPE_TEXT, x, y, col)
+    l.name = "Text ${id}"
+    l.text = text.clone()
+    l.w = (text.len().to_f64() * h * 0.42)
+    l.h = h
+    l.motion = motion
+    l.speed = speed
+    l.glow = glow
+    p.layers.push(move l)
+    id
+}
+
+priv fn push_shape(mut p: Project, kind: u32, x: f64, y: f64, w: f64, h: f64, col: Color, col2: Color, motion: u32, speed: f64, glow: f64, extra: f64) -> u64 {
+    let id = p.next_id
+    p.next_id = id + 1
+    let l = make_default_layer(id, kind, x, y, col)
+    l.w = w
+    l.h = h
+    l.color2 = col2
+    l.motion = motion
+    l.speed = speed
+    l.glow = glow
+    l.extra = extra
+    p.layers.push(move l)
+    id
+}
+
+pub fn template_names() -> Vec<str> {
+    let v = Vec.with_capacity<str>(6)
+    v.push("blood_pulse")
+    v.push("neon_pulse")
+    v.push("space_party")
+    v.push("happy_hearts")
+    v.push("techno_wave")
+    v.push("sticker_dance")
+    v
+}
+
+pub fn template_label(idx: u32) -> str {
+    match idx % 6 {
+        0 => "Blood Pulse",
+        1 => "Neon Pulse",
+        2 => "Space Party",
+        3 => "Crimson Hearts",
+        4 => "Artery Wave",
+        _ => "Ruby Dance",
+    }
+}
+
+pub fn build_template(name: str, w: u32, h: u32) -> Project {
+    let p = new_empty_project()
+    p.width = w
+    p.height = h
+    p.fps = 30
+    p.duration_s = 4.0
+
+    match name {
+        "neon_pulse" => {
+            p.title = "Neon Pulse"
+            apply_theme(mut p, 1) // Neon
+            p.bg_style = BG_GRID
+            let _ = push_shape(mut p, SHAPE_RING, 0.50, 0.50, 0.34, 0.34, rgb(0, 240, 255), rgb(168, 85, 247), MOTION_PULSE, 1.4, 1.1, 0.020)
+            let _ = push_shape(mut p, SHAPE_RING, 0.50, 0.50, 0.24, 0.24, rgb(255, 64, 192), rgb(0, 240, 255), MOTION_ZOOM, 1.1, 0.95, 0.016)
+            let _ = push_shape(mut p, SHAPE_SPARKLE, 0.50, 0.50, 0.44, 0.44, rgb(0, 240, 255), rgb(255, 64, 192), MOTION_SPIN, 0.6, 1.0, 7.0)
+            let _ = push_shape(mut p, SHAPE_CIRCLE, 0.22, 0.32, 0.09, 0.09, rgb(255, 64, 192), rgb(255, 214, 51), MOTION_ORBIT, 1.1, 0.85, 0.0)
+            let _ = push_shape(mut p, SHAPE_CIRCLE, 0.78, 0.68, 0.09, 0.09, rgb(0, 240, 255), rgb(74, 222, 128), MOTION_ORBIT, 1.0, 0.85, 0.0)
+            let _ = push_shape(mut p, SHAPE_WAVE, 0.50, 0.80, 0.62, 0.08, rgb(0, 240, 255), rgb(255, 64, 192), MOTION_FLOAT, 1.2, 0.8, 0.016)
+            let _ = push_text(mut p, "BLOOD CAMG", 0.50, 0.46, 0.12, rgb(255, 255, 255), MOTION_PULSE, 1.2, 0.9)
+            let _ = push_text(mut p, "GPU + CPU + RAM", 0.50, 0.60, 0.055, rgb(125, 249, 255), MOTION_FLOAT, 0.9, 0.5)
+        },
+        "space_party" => {
+            p.title = "Space Party"
+            apply_theme(mut p, 4) // Space
+            p.bg_style = BG_STARFIELD
+            let _ = push_shape(mut p, SHAPE_CIRCLE, 0.50, 0.48, 0.18, 0.18, rgb(139, 92, 246), rgb(251, 146, 60), MOTION_FLOAT, 0.7, 0.95, 0.0)
+            let _ = push_shape(mut p, SHAPE_RING, 0.50, 0.48, 0.30, 0.30, rgb(56, 189, 248), rgb(244, 114, 182), MOTION_SPIN, 0.8, 0.9, 0.018)
+            let _ = push_shape(mut p, SHAPE_STAR, 0.20, 0.26, 0.10, 0.10, rgb(255, 224, 82), rgb(255, 255, 255), MOTION_SPIN, 1.5, 1.0, 0.0)
+            let _ = push_shape(mut p, SHAPE_STAR, 0.82, 0.28, 0.09, 0.09, rgb(244, 114, 182), rgb(255, 255, 255), MOTION_WIGGLE, 1.3, 0.95, 0.0)
+            let _ = push_shape(mut p, SHAPE_DIAMOND, 0.24, 0.72, 0.08, 0.10, rgb(45, 212, 191), rgb(255, 255, 255), MOTION_BOUNCE, 1.2, 0.85, 0.0)
+            let _ = push_shape(mut p, SHAPE_SPARKLE, 0.76, 0.70, 0.26, 0.26, rgb(255, 224, 82), rgb(167, 139, 250), MOTION_STILL, 1.0, 1.0, 19.0)
+            let _ = push_text(mut p, "BLAST OFF!", 0.50, 0.84, 0.10, rgb(255, 245, 180), MOTION_BOUNCE, 1.2, 0.7)
+        },
+        "happy_hearts" => {
+            p.title = "Happy Hearts"
+            apply_theme(mut p, 0) // Candy
+            p.bg_style = BG_AURORA
+            let _ = push_shape(mut p, SHAPE_SPARKLE, 0.50, 0.50, 0.48, 0.48, rgb(255, 180, 220), rgb(255, 240, 120), MOTION_STILL, 1.0, 0.8, 3.0)
+            let _ = push_shape(mut p, SHAPE_HEART, 0.50, 0.46, 0.21, 0.21, rgb(255, 77, 130), rgb(255, 182, 212), MOTION_PULSE, 1.5, 1.0, 0.0)
+            let _ = push_shape(mut p, SHAPE_HEART, 0.22, 0.36, 0.10, 0.10, rgb(244, 114, 182), rgb(255, 255, 255), MOTION_FLOAT, 1.2, 0.7, 0.0)
+            let _ = push_shape(mut p, SHAPE_HEART, 0.78, 0.34, 0.11, 0.11, rgb(255, 119, 130), rgb(255, 230, 180), MOTION_BOUNCE, 1.0, 0.7, 0.0)
+            let _ = push_shape(mut p, SHAPE_STAR, 0.25, 0.72, 0.08, 0.08, rgb(255, 214, 51), rgb(255, 255, 255), MOTION_SPIN, 1.3, 0.9, 0.0)
+            let _ = push_shape(mut p, SHAPE_STAR, 0.75, 0.74, 0.08, 0.08, rgb(255, 214, 51), rgb(255, 255, 255), MOTION_SPIN, 1.1, 0.9, 0.0)
+            let _ = push_text(mut p, "SO HAPPY!", 0.50, 0.80, 0.10, rgb(255, 255, 255), MOTION_WIGGLE, 1.0, 0.6)
+        },
+        "techno_wave" => {
+            p.title = "Techno Wave"
+            apply_theme(mut p, 2) // Ocean
+            p.bg_style = BG_WAVES
+            let _ = push_shape(mut p, SHAPE_WAVE, 0.50, 0.30, 0.70, 0.12, rgb(45, 212, 191), rgb(56, 189, 248), MOTION_FLOAT, 1.3, 0.9, 0.022)
+            let _ = push_shape(mut p, SHAPE_WAVE, 0.50, 0.52, 0.72, 0.15, rgb(56, 189, 248), rgb(192, 132, 252), MOTION_SLIDE, 0.7, 1.0, 0.024)
+            let _ = push_shape(mut p, SHAPE_WAVE, 0.50, 0.74, 0.68, 0.11, rgb(74, 222, 128), rgb(45, 212, 191), MOTION_FLOAT, 1.0, 0.85, 0.020)
+            let _ = push_shape(mut p, SHAPE_DIAMOND, 0.22, 0.50, 0.09, 0.11, rgb(255, 214, 51), rgb(255, 255, 255), MOTION_SPIN, 1.4, 0.9, 0.0)
+            let _ = push_shape(mut p, SHAPE_DIAMOND, 0.78, 0.50, 0.09, 0.11, rgb(255, 77, 130), rgb(255, 255, 255), MOTION_SPIN, 1.4, 0.9, 0.0)
+            let _ = push_text(mut p, "RIDE THE WAVE", 0.50, 0.48, 0.095, rgb(255, 255, 255), MOTION_PULSE, 1.0, 0.75)
+        },
+        "sticker_dance" => {
+            p.title = "Sticker Dance"
+            apply_theme(mut p, 3) // Sunset
+            p.bg_style = BG_GRADIENT
+            let _ = push_shape(mut p, SHAPE_RECT, 0.50, 0.50, 0.58, 0.26, rgb(32, 20, 48), rgb(255, 119, 60), MOTION_FLOAT, 0.6, 0.7, 0.06)
+            let _ = push_shape(mut p, SHAPE_CIRCLE, 0.20, 0.42, 0.09, 0.09, rgb(255, 77, 130), rgb(255, 214, 51), MOTION_BOUNCE, 1.4, 0.7, 0.0)
+            let _ = push_shape(mut p, SHAPE_STAR, 0.35, 0.36, 0.09, 0.09, rgb(255, 214, 51), rgb(255, 255, 255), MOTION_SPIN, 1.6, 0.9, 0.0)
+            let _ = push_shape(mut p, SHAPE_HEART, 0.50, 0.36, 0.09, 0.09, rgb(255, 59, 92), rgb(255, 182, 212), MOTION_PULSE, 1.6, 0.85, 0.0)
+            let _ = push_shape(mut p, SHAPE_TRIANGLE, 0.65, 0.38, 0.09, 0.09, rgb(74, 222, 128), rgb(255, 255, 255), MOTION_WIGGLE, 1.8, 0.7, 0.0)
+            let _ = push_shape(mut p, SHAPE_DIAMOND, 0.80, 0.42, 0.08, 0.10, rgb(56, 189, 248), rgb(255, 255, 255), MOTION_ORBIT, 1.2, 0.85, 0.0)
+            let _ = push_text(mut p, "DANCE TIME!", 0.50, 0.66, 0.11, rgb(255, 255, 255), MOTION_BOUNCE, 1.3, 0.6)
+        },
+        _ => {
+            // Signature Default: Lossless Blood — Arterial Crimson Pulse!
+            p.title = "Lossless Blood"
+            apply_theme(mut p, 0) // Blood
+            p.bg_style = BG_AURORA
+            let _ = push_shape(mut p, SHAPE_RING, 0.50, 0.48, 0.37, 0.37, rgb(255, 31, 75), rgb(136, 19, 55), MOTION_PULSE, 1.3, 1.05, 0.017)
+            let _ = push_shape(mut p, SHAPE_RING, 0.50, 0.48, 0.28, 0.28, rgb(251, 113, 133), rgb(225, 29, 72), MOTION_SPIN, 0.6, 0.85, 0.010)
+            let _ = push_shape(mut p, SHAPE_SPARKLE, 0.50, 0.48, 0.48, 0.48, rgb(255, 56, 96), rgb(251, 191, 36), MOTION_STILL, 1.0, 0.95, 42.0)
+            let _ = push_shape(mut p, SHAPE_CIRCLE, 0.17, 0.28, 0.095, 0.095, rgb(225, 29, 72), rgb(255, 110, 140), MOTION_BOUNCE, 1.15, 0.95, 0.0)
+            let _ = push_shape(mut p, SHAPE_HEART, 0.83, 0.29, 0.10, 0.10, rgb(255, 31, 75), rgb(255, 160, 180), MOTION_PULSE, 1.6, 0.95, 0.0)
+            let _ = push_shape(mut p, SHAPE_DIAMOND, 0.20, 0.74, 0.085, 0.105, rgb(190, 18, 60), rgb(255, 120, 150), MOTION_WIGGLE, 1.2, 0.9, 0.0)
+            let _ = push_shape(mut p, SHAPE_STAR, 0.81, 0.73, 0.095, 0.095, rgb(251, 113, 133), rgb(255, 241, 242), MOTION_SPIN, 1.1, 0.95, 0.0)
+            let _ = push_shape(mut p, SHAPE_WAVE, 0.50, 0.82, 0.62, 0.06, rgb(255, 31, 75), rgb(159, 18, 57), MOTION_FLOAT, 1.25, 0.9, 0.013)
+            let lid = push_text(mut p, "LOSSLESS", 0.50, 0.42, 0.135, rgb(255, 241, 242), MOTION_PULSE, 1.1, 0.85)
+            if find_layer_index(p, lid) is .Some(ix) {
+                p.layers[ix].keyframes.push(Keyframe { time_s: 0.0, x: 0.50, y: 0.39, scale: 0.82, rot_deg: -3.0, opacity: 1.0, color: rgb(255, 228, 232), ease: EASE_BOUNCY })
+                p.layers[ix].keyframes.push(Keyframe { time_s: 1.2, x: 0.50, y: 0.42, scale: 1.06, rot_deg: 1.0, opacity: 1.0, color: rgb(255, 241, 242), ease: EASE_BOUNCY })
+                p.layers[ix].keyframes.push(Keyframe { time_s: 3.0, x: 0.50, y: 0.42, scale: 1.00, rot_deg: 0.0, opacity: 1.0, color: rgb(255, 220, 226), ease: EASE_SMOOTH })
+            }
+            let _ = push_text(mut p, "BLOOD", 0.50, 0.62, 0.095, rgb(255, 56, 96), MOTION_FLOAT, 0.95, 0.95)
+        },
+    }
+    p
+}
+
+// Fast deterministic xorshift64 for Magic Surprise!
+@overflow(wrap)
+priv fn rng_next(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    state = x
+    x
+}
+
+pub fn build_magic_random(seed: u64, w: u32, h: u32) -> Project {
+    let s: u64 = if seed == 0 { 987654321u64 } else { seed }
+    let p = new_empty_project()
+    p.width = w
+    p.height = h
+    p.title = "Magic Show"
+    let sw = candy_swatches()
+    let theme_i = (rng_next(mut s) % 8).to_u32()
+    apply_theme(mut p, theme_i)
+    p.bg_style = (rng_next(mut s) % 5).to_u32()
+
+    let _ = push_shape(mut p, SHAPE_SPARKLE, 0.50, 0.50, 0.48, 0.48, sw[rng_next(mut s) % 10], sw[rng_next(mut s) % 10], MOTION_STILL, 1.0, 0.9, (s % 100).to_f64())
+    let count = 5 + (rng_next(mut s) % 5)
+    for i in 0..count {
+        let kind_pool = rng_next(mut s) % 8
+        let kind: u32 = match kind_pool {
+            0 => SHAPE_CIRCLE,
+            1 => SHAPE_STAR,
+            2 => SHAPE_HEART,
+            3 => SHAPE_RING,
+            4 => SHAPE_TRIANGLE,
+            5 => SHAPE_DIAMOND,
+            6 => SHAPE_RECT,
+            _ => SHAPE_WAVE,
+        }
+        let x = 0.14 + ((rng_next(mut s) % 1000).to_f64() / 1000.0) * 0.72
+        let y = 0.18 + ((rng_next(mut s) % 1000).to_f64() / 1000.0) * 0.64
+        let sz = 0.07 + ((rng_next(mut s) % 1000).to_f64() / 1000.0) * 0.10
+        let c1 = sw[rng_next(mut s) % 10]
+        let c2 = sw[rng_next(mut s) % 10]
+        let m = 1 + (rng_next(mut s) % 8).to_u32()
+        let sp = 0.7 + ((rng_next(mut s) % 1000).to_f64() / 1000.0) * 1.1
+        let extra = if kind == SHAPE_RECT { 0.03 } else if kind == SHAPE_RING || kind == SHAPE_WAVE { 0.018 } else { 0.0 }
+        let ww = if kind == SHAPE_WAVE { sz * 2.4 } else { sz }
+        let _ = push_shape(mut p, kind, x, y, ww, sz, c1, c2, m, sp, 0.75 + (i % 3).to_f64() * 0.15, extra)
+    }
+    let words = ["YAY!", "WOW!", "MAGIC!", "ZOOM!", "SPARKLE!", "FUN!", "PARTY!", "HELLO!"]
+    let word = words[rng_next(mut s) % words.len()]
+    let _ = push_text(mut p, word, 0.50, 0.48, 0.15, rgb(255, 255, 255), 1 + (rng_next(mut s) % 4).to_u32(), 1.1, 0.85)
+    p
+}

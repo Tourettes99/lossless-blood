@@ -1,0 +1,442 @@
+namespace bloodcamg
+
+// Single-Pass Live Vector Scene Runtime (Pure Blood)
+// Lets ANY AI agent or human create ANY 2D art style (risograph, editorial, comic, neon,
+// blueprint, Swiss, flat, glass, brutalist...) + keyframes + custom HLSL shaders via MCP
+// with ZERO engine recompiles!
+
+pub fn color_to_rgba_u32(c: Color) -> u32 {
+    (c.r.to_u32() << 24) | (c.g.to_u32() << 16) | (c.b.to_u32() << 8) | c.a.to_u32()
+}
+
+pub fn scale_alpha_u32(rgba: u32, opacity: f64) -> u32 {
+    let a = (rgba & 255u32).to_f64() * clamp01(opacity)
+    (rgba & 0xffffff00u32) | clamp_u8(a).to_u32()
+}
+
+priv fn parse_col_opt(n: std.json.DocNode, key: str, fallback: u32) -> u32 {
+    match n.get(key) {
+        .Some(v) => match v.as_str() {
+            .Some(s) => {
+                let t = s.trim()
+                if t.len() == 0 || t == "none" || t == "transparent" { 0u32 }
+                else { color_to_rgba_u32(parse_hex_color(t, Color { r: 0, g: 0, b: 0, a: 255 })) }
+            },
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn vn_f64(n: std.json.DocNode, key: str, fb: f64) -> f64 {
+    match n.get(key) { .Some(v) => v.as_f64() ?? fb, .None => fb }
+}
+priv fn vn_str(n: std.json.DocNode, key: str, fb: str) -> str {
+    match n.get(key) { .Some(v) => v.as_str() ?? fb, .None => fb }
+}
+priv fn vn_u64(n: std.json.DocNode, key: str, fb: u64) -> u64 {
+    match n.get(key) { .Some(v) => v.as_u64() ?? fb, .None => fb }
+}
+priv fn vn_bool(n: std.json.DocNode, key: str, fb: bool) -> bool {
+    match n.get(key) { .Some(v) => v.as_bool() ?? fb, .None => fb }
+}
+
+priv fn shade_rgba(rgba: u32, factor: f64) -> u32 {
+    let r = clamp_u8(((rgba >> 24) & 255u32).to_f64() * factor).to_u32()
+    let g = clamp_u8(((rgba >> 16) & 255u32).to_f64() * factor).to_u32()
+    let b = clamp_u8(((rgba >> 8) & 255u32).to_f64() * factor).to_u32()
+    let a = rgba & 255u32
+    (r << 24) | (g << 16) | (b << 8) | a
+}
+
+// Evaluate animated numeric property from optional `kf` array: [[t, val, ease?], ...]
+priv fn eval_kf_array(karr: std.json.DocNode, t: f64, fallback: f64) -> f64 {
+    let n = karr.len()
+    if n == 0 { return fallback }
+    if karr.at(0) is .Some(first) {
+        let t0 = match first.at(0) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+        let v0 = match first.at(1) { .Some(v) => v.as_f64() ?? fallback, .None => fallback }
+        if t <= t0 || n == 1 { return v0 }
+    }
+    if karr.at(n - 1) is .Some(last) {
+        let tn = match last.at(0) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+        let vn = match last.at(1) { .Some(v) => v.as_f64() ?? fallback, .None => fallback }
+        if t >= tn { return vn }
+    }
+    for i in 0..(n - 1) {
+        if (karr.at(i) is .Some(a)) && (karr.at(i + 1) is .Some(b)) {
+            let ta = match a.at(0) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+            let tb = match b.at(0) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+            if t >= ta && t <= tb {
+                let va = match a.at(1) { .Some(v) => v.as_f64() ?? fallback, .None => fallback }
+                let vb = match b.at(1) { .Some(v) => v.as_f64() ?? fallback, .None => fallback }
+                let ease_s = match b.at(2) { .Some(v) => v.as_str() ?? "smooth", .None => "smooth" }
+                let span = tb - ta
+                let raw = if span > 0.0001 { (t - ta) / span } else { 0.0 }
+                let u = apply_easing(parse_ease(ease_s), raw)
+                return va + (vb - va) * u
+            }
+        }
+    }
+    fallback
+}
+
+priv fn anim_prop(node: std.json.DocNode, key: str, t: f64, fallback: f64) -> f64 {
+    let base = vn_f64(node, key, fallback)
+    if node.get("kf") is .Some(kobj) {
+        if kobj.get(key) is .Some(arr) {
+            return eval_kf_array(arr, t, base)
+        }
+    }
+    base
+}
+
+// Draw a 2.5D extruded oblique block (front face + right face + bottom face + crisp ink!)
+priv fn draw_box25d_vec(
+    x: f32, y: f32, w: f32, h: f32, depth: f32,
+    fill_rgba: u32, side_rgba: u32, bot_rgba: u32, stroke_rgba: u32, sw: f32
+) needs { CamgPal } {
+    if depth > 0.3f32 {
+        // Right extruded face
+        let rpts = Vec.with_capacity<f32>(8)
+        rpts.push(x + w);         rpts.push(y)
+        rpts.push(x + w + depth); rpts.push(y + depth)
+        rpts.push(x + w + depth); rpts.push(y + h + depth)
+        rpts.push(x + w);         rpts.push(y + h)
+        CamgPal.camg_vec_poly(rpts, 4u32, side_rgba, stroke_rgba, sw)
+
+        // Bottom extruded face
+        let bpts = Vec.with_capacity<f32>(8)
+        bpts.push(x);             bpts.push(y + h)
+        bpts.push(x + w);         bpts.push(y + h)
+        bpts.push(x + w + depth); bpts.push(y + h + depth)
+        bpts.push(x + depth);     bpts.push(y + h + depth)
+        CamgPal.camg_vec_poly(bpts, 4u32, bot_rgba, stroke_rgba, sw)
+    }
+    CamgPal.camg_vec_rect(x, y, w, h, 0.0f32, fill_rgba, stroke_rgba, sw)
+}
+
+priv fn draw_vec_op(node: std.json.DocNode, t: f64, parent_op: f64) needs { CamgPal } {
+    let start_s = vn_f64(node, "start", vn_f64(node, "start_s", 0.0))
+    let end_s = vn_f64(node, "end", vn_f64(node, "end_s", 9999.0))
+    if t < start_s || t > end_s { return }
+
+    let fade_s = vn_f64(node, "fade", vn_f64(node, "fade_s", 0.0))
+    let env = 1.0
+    if fade_s > 0.001 {
+        let fin = clamp01((t - start_s) / fade_s)
+        let fout = clamp01((end_s - t) / fade_s)
+        env = if fin < fout { fin } else { fout }
+    }
+    let op = clamp01(anim_prop(node, "opacity", t, 1.0) * env * parent_op)
+    if op <= 0.004 { return }
+
+    let tx = anim_prop(node, "tx", t, 0.0)
+    let ty = anim_prop(node, "ty", t, 0.0)
+    let rot = anim_prop(node, "rot", t, 0.0)
+    let sx = anim_prop(node, "sx", t, 1.0)
+    let sy = anim_prop(node, "sy", t, sx)
+    let sc = anim_prop(node, "scale", t, 1.0)
+    sx = sx * sc
+    sy = sy * sc
+
+    // Optional procedural playful motion layered on top of keyframes!
+    let mname = vn_str(node, "motion", "still")
+    let sp = vn_f64(node, "speed", 1.0)
+    let ph = vn_f64(node, "phase", 0.0)
+    let amp = vn_f64(node, "amp", 1.0)
+    let arg = t * sp * TAU * 0.5 + ph
+    match mname {
+        "float" => {
+            ty = ty + (arg * 0.95).sin() * 8.0 * amp
+            rot = rot + (arg * 0.65).sin() * 2.2 * amp
+        },
+        "bob" => {
+            ty = ty - (arg * 1.35).sin().abs() * 14.0 * amp
+        },
+        "wiggle" => {
+            rot = rot + (arg * 2.4).sin() * 6.5 * amp
+        },
+        "pulse" => {
+            let p = 1.0 + (arg * 1.6).sin() * 0.045 * amp
+            sx = sx * p; sy = sy * p
+        },
+        "spin" => {
+            rot = rot + t * sp * 60.0
+        },
+        _ => (),
+    }
+
+    let has_xf = (tx.abs() > 0.01) || (ty.abs() > 0.01) || (rot.abs() > 0.01) || ((sx - 1.0).abs() > 0.001) || ((sy - 1.0).abs() > 0.001)
+    if has_xf {
+        CamgPal.camg_vec_push(tx.to_f32(), ty.to_f32(), rot.to_f32(), sx.to_f32(), sy.to_f32())
+    }
+
+    let kind = vn_str(node, "op", "")
+    let fill = scale_alpha_u32(parse_col_opt(node, "fill", 0xffffffffu32), op)
+    let stroke = scale_alpha_u32(parse_col_opt(node, "stroke", 0u32), op)
+    let sw = vn_f64(node, "sw", 2.0).to_f32()
+
+    match kind {
+        "group" => {
+            if node.get("children") is .Some(carr) {
+                for i in 0..carr.len() {
+                    if carr.at(i) is .Some(ch) {
+                        draw_vec_op(ch, t, op)
+                    }
+                }
+            }
+        },
+        "rect" => {
+            let x = anim_prop(node, "x", t, 0.0).to_f32()
+            let y = anim_prop(node, "y", t, 0.0).to_f32()
+            let w = anim_prop(node, "w", t, 100.0).to_f32()
+            let h = anim_prop(node, "h", t, 100.0).to_f32()
+            let r = vn_f64(node, "r", 0.0).to_f32()
+            CamgPal.camg_vec_rect(x, y, w, h, r, fill, stroke, sw)
+        },
+        "box25d" => {
+            let x = anim_prop(node, "x", t, 0.0).to_f32()
+            let y = anim_prop(node, "y", t, 0.0).to_f32()
+            let w = anim_prop(node, "w", t, 120.0).to_f32()
+            let h = anim_prop(node, "h", t, 120.0).to_f32()
+            let d = vn_f64(node, "depth", 14.0).to_f32()
+            let side = scale_alpha_u32(parse_col_opt(node, "side", shade_rgba(fill, 0.80)), op)
+            let bot = scale_alpha_u32(parse_col_opt(node, "bot", shade_rgba(fill, 0.62)), op)
+            draw_box25d_vec(x, y, w, h, d, fill, side, bot, stroke, sw)
+        },
+        "frame" => {
+            let x = anim_prop(node, "x", t, 0.0).to_f32()
+            let y = anim_prop(node, "y", t, 0.0).to_f32()
+            let w = anim_prop(node, "w", t, 140.0).to_f32()
+            let h = anim_prop(node, "h", t, 140.0).to_f32()
+            let d = vn_f64(node, "depth", 14.0).to_f32()
+            let ins = vn_f64(node, "inset", 24.0).to_f32()
+            let inner = scale_alpha_u32(parse_col_opt(node, "inner", shade_rgba(fill, 0.86)), op)
+            let side = scale_alpha_u32(parse_col_opt(node, "side", shade_rgba(fill, 0.80)), op)
+            let bot = scale_alpha_u32(parse_col_opt(node, "bot", shade_rgba(fill, 0.62)), op)
+            draw_box25d_vec(x, y, w, h, d, fill, side, bot, stroke, sw)
+            if w > ins * 2.0f32 && h > ins * 2.0f32 {
+                // Crisp inner recessed bevel
+                let iw = w - ins * 2.0f32
+                let ih = h - ins * 2.0f32
+                CamgPal.camg_vec_rect(x + ins, y + ins, iw, ih, 0.0f32, inner, stroke, sw)
+                CamgPal.camg_vec_line(x, y, x + ins, y + ins, stroke, sw * 0.65f32)
+                CamgPal.camg_vec_line(x + w, y, x + w - ins, y + ins, stroke, sw * 0.65f32)
+                CamgPal.camg_vec_line(x, y + h, x + ins, y + h - ins, stroke, sw * 0.65f32)
+                CamgPal.camg_vec_line(x + w, y + h, x + w - ins, y + h - ins, stroke, sw * 0.65f32)
+            }
+        },
+        "nested" => {
+            let x = anim_prop(node, "x", t, 0.0).to_f32()
+            let y = anim_prop(node, "y", t, 0.0).to_f32()
+            let w = anim_prop(node, "w", t, 150.0).to_f32()
+            let h = anim_prop(node, "h", t, 150.0).to_f32()
+            let d = vn_f64(node, "depth", 14.0).to_f32()
+            let rings = std.num.clamp(vn_u64(node, "rings", 4).to_i64(), 1, 8).to_i32()
+            let fill2 = scale_alpha_u32(parse_col_opt(node, "fill2", shade_rgba(fill, 0.84)), op)
+            let side = scale_alpha_u32(parse_col_opt(node, "side", shade_rgba(fill, 0.80)), op)
+            let bot = scale_alpha_u32(parse_col_opt(node, "bot", shade_rgba(fill, 0.62)), op)
+            draw_box25d_vec(x, y, w, h, d, fill, side, bot, stroke, sw)
+            let step = (if w < h { w } else { h }) / ((rings * 2 + 1).to_f32())
+            for r in 1..rings {
+                let off = r.to_f32() * step
+                let col = if r % 2 == 1 { fill2 } else { fill }
+                CamgPal.camg_vec_rect(x + off, y + off, w - off * 2.0f32, h - off * 2.0f32, 0.0f32, col, stroke, sw)
+            }
+        },
+        "circle" | "ellipse" => {
+            let cx = anim_prop(node, "x", t, 0.0).to_f32()
+            let cy = anim_prop(node, "y", t, 0.0).to_f32()
+            let rx = anim_prop(node, "rx", t, anim_prop(node, "r", t, 40.0)).to_f32()
+            let ry = anim_prop(node, "ry", t, rx.to_f64()).to_f32()
+            CamgPal.camg_vec_ellipse(cx, cy, rx, ry, fill, stroke, sw)
+        },
+        "arc" => {
+            let cx = anim_prop(node, "x", t, 0.0).to_f32()
+            let cy = anim_prop(node, "y", t, 0.0).to_f32()
+            let rx = anim_prop(node, "rx", t, anim_prop(node, "r", t, 60.0)).to_f32()
+            let ry = anim_prop(node, "ry", t, rx.to_f64()).to_f32()
+            let sa = anim_prop(node, "start_deg", t, 0.0).to_f32()
+            let swp = anim_prop(node, "sweep_deg", t, 270.0).to_f32()
+            CamgPal.camg_vec_arc(cx, cy, rx, ry, sa, swp, fill, stroke, sw)
+        },
+        "line" => {
+            let x1 = anim_prop(node, "x1", t, 0.0).to_f32()
+            let y1 = anim_prop(node, "y1", t, 0.0).to_f32()
+            let x2 = anim_prop(node, "x2", t, 100.0).to_f32()
+            let y2 = anim_prop(node, "y2", t, 0.0).to_f32()
+            CamgPal.camg_vec_line(x1, y1, x2, y2, stroke, sw)
+        },
+        "crosshair" => {
+            let cx = anim_prop(node, "x", t, 0.0).to_f32()
+            let cy = anim_prop(node, "y", t, 0.0).to_f32()
+            let r = vn_f64(node, "r", 16.0).to_f32()
+            let gap = vn_f64(node, "gap", 5.0).to_f32()
+            CamgPal.camg_vec_line(cx - r, cy, cx - gap, cy, stroke, sw)
+            CamgPal.camg_vec_line(cx + gap, cy, cx + r, cy, stroke, sw)
+            CamgPal.camg_vec_line(cx, cy - r, cx, cy - gap, stroke, sw)
+            CamgPal.camg_vec_line(cx, cy + gap, cx, cy + r, stroke, sw)
+        },
+        "poly" => {
+            if node.get("pts") is .Some(parr) {
+                let n = std.num.min(parr.len(), 128u64)
+                let xy = Vec.with_capacity<f32>(n * 2)
+                for i in 0..n {
+                    if parr.at(i) is .Some(pt) {
+                        let px = match pt.at(0) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+                        let py = match pt.at(1) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }
+                        xy.push(px.to_f32())
+                        xy.push(py.to_f32())
+                    }
+                }
+                if xy.len() >= 6 {
+                    CamgPal.camg_vec_poly(xy, (xy.len() / 2).to_u32(), fill, stroke, sw)
+                }
+            }
+        },
+        "text" => {
+            let txt = vn_str(node, "text", "")
+            let font = vn_str(node, "font", "Segoe UI")
+            let x = anim_prop(node, "x", t, 0.0).to_f32()
+            let y = anim_prop(node, "y", t, 0.0).to_f32()
+            let sz = anim_prop(node, "size", t, 48.0).to_f32()
+            let bold = if vn_bool(node, "bold", true) { 1i32 } else { 0i32 }
+            let align_s = vn_str(node, "align", "center")
+            let align: i32 = if align_s == "left" { 0 } else if align_s == "right" { 2 } else { 1 }
+            let out_col = scale_alpha_u32(parse_col_opt(node, "outline", 0u32), op)
+            let out_w = vn_f64(node, "ow", 0.0).to_f32()
+            let sdx = vn_f64(node, "sdx", 0.0).to_f32()
+            let sdy = vn_f64(node, "sdy", 0.0).to_f32()
+            let scol = scale_alpha_u32(parse_col_opt(node, "shadow", 0u32), op)
+            let tb: [u8] = txt
+            let fb: [u8] = font
+            CamgPal.camg_vec_text(tb, tb.len(), fb, fb.len(), x, y, sz, bold, align, fill, out_col, out_w, sdx, sdy, scol)
+        },
+        _ => (),
+    }
+
+    if has_xf {
+        CamgPal.camg_vec_pop()
+    }
+}
+
+pub struct VectorScriptMeta {
+    width: u32,
+    height: u32,
+    fps: u32,
+    duration_s: f64,
+    op_count: u64,
+    has_custom_shader: bool,
+}
+
+pub fn inspect_vector_script(script_json: str) -> Option<VectorScriptMeta> {
+    let doc = try { std.json.Doc.parse(script_json)? } catch { _ => return .None }
+    let root = doc.root()
+    let w = std.num.clamp(vn_u64(root, "width", 1280).to_i64(), 128, 3840).to_u32()
+    let h = std.num.clamp(vn_u64(root, "height", 720).to_i64(), 128, 2160).to_u32()
+    let fps = std.num.clamp(vn_u64(root, "fps", 30).to_i64(), 6, 120).to_u32()
+    let dur = clamp_f64(vn_f64(root, "duration_s", 10.0), 0.5, 120.0)
+    let ops_n = match root.get("ops") { .Some(a) => a.len(), .None => 0u64 }
+    let has_sh = match root.get("shader_hlsl") {
+        .Some(v) => match v.as_str() { .Some(s) => s.trim().len() > 0, .None => false },
+        .None => false,
+    }
+    .Some(VectorScriptMeta { width: w, height: h, fps, duration_s: dur, op_count: ops_n, has_custom_shader: has_sh })
+}
+
+// Single-pass frame renderer for a live JSON vector script (GPU custom shader + GDI+ AA vector pass + RAM cache!)
+pub fn render_vector_script_frame(
+    script_json: str,
+    time_s: f64,
+    w: u32,
+    h: u32,
+    mut out_bgra: [u8]
+) -> (bool, str, f64) needs { CamgPal } {
+    let t0 = CamgPal.camg_now_ns()
+    let doc = try { std.json.Doc.parse(script_json)? } catch { _ => return (false, "Invalid JSON script", 0.0) }
+    let root = doc.root()
+    let bg0 = parse_col_opt(root, "bg0", 0xf5efe6ffu32)
+    let bg1 = parse_col_opt(root, "bg1", bg0)
+
+    let used_gpu_bg = false
+    if CamgPal.camg_shader_has_bg() != 0 {
+        if CamgPal.camg_shader_render_bg(w, h, time_s.to_f32(), bg0, bg1, mut out_bgra) == 0 {
+            used_gpu_bg = true
+        }
+    }
+
+    if CamgPal.camg_vec_begin(mut out_bgra, w, h) != 0 {
+        return (false, "Failed to open vector surface", 0.0)
+    }
+    if !used_gpu_bg {
+        CamgPal.camg_vec_clear(bg0)
+    }
+
+    if root.get("ops") is .Some(ops) {
+        for i in 0..ops.len() {
+            if ops.at(i) is .Some(opn) {
+                draw_vec_op(opn, time_s, 1.0)
+            }
+        }
+    }
+    CamgPal.camg_vec_end()
+
+    let ms = (CamgPal.camg_now_ns() - t0).to_f64() / 1_000_000.0
+    let label = if used_gpu_bg { "GPU-HLSL+VEC" } else { "VEC" }
+    (true, label, ms)
+}
+
+pub fn export_vector_script_video(
+    script_json: str,
+    out_path: str,
+    format: str
+) -> ExportResult needs { CamgPal, std.sys.Fs } {
+    let t0 = CamgPal.camg_now_ns()
+    let .Some(meta) = inspect_vector_script(script_json) else {
+        return ExportResult {
+            ok: false, output_path: out_path.clone(), format: format.clone(),
+            frames: 0, elapsed_ms: 0.0, used_gpu_frames: 0, used_cpu_frames: 0, used_ram_hits: 0,
+            message: "Invalid vector script JSON",
+        }
+    }
+    let frames = std.num.clamp((meta.duration_s * meta.fps.to_f64() + 0.5).to_i64(), 1, 3600).to_u32()
+    let frame_bytes = meta.width.to_u64() * meta.height.to_u64() * 4
+    let buf = Vec.filled<u8>(frame_bytes, 0u8)
+
+    try {
+        let dir = std.path.parent(out_path)?
+        if dir.len() > 0 { std.sys.Fs.make_dir_all(dir)? }
+    } catch { _ => () }
+
+    let fmt = format.trim()
+    let gpu_cnt: u32 = 0
+    if (fmt == "mp4" || fmt == "gif" || fmt == "webm") && (ffmpeg_exe_path() is .Some(ff_exe)) {
+        let cmd = match fmt {
+            "gif" => "\"${ff_exe}\" -y -loglevel error -f rawvideo -pix_fmt bgra -s ${meta.width}x${meta.height} -r ${meta.fps} -i - -vf \"split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse\" \"${out_path}\"",
+            "webm" => "\"${ff_exe}\" -y -loglevel error -f rawvideo -pix_fmt bgra -s ${meta.width}x${meta.height} -r ${meta.fps} -i - -c:v libvpx-vp9 -crf 30 -b:v 0 -pix_fmt yuv420p \"${out_path}\"",
+            _ => "\"${ff_exe}\" -y -loglevel error -f rawvideo -pix_fmt bgra -s ${meta.width}x${meta.height} -r ${meta.fps} -i - -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -movflags +faststart \"${out_path}\"",
+        }
+        let cb: [u8] = cmd
+        if CamgPal.camg_ffmpeg_open(cb, cb.len()) == 0 {
+            for i in 0..frames {
+                let t = i.to_f64() / meta.fps.to_f64()
+                let (_ok, lbl, _ms) = render_vector_script_frame(script_json, t, meta.width, meta.height, mut buf)
+                if lbl == "GPU-HLSL+VEC" { gpu_cnt = gpu_cnt + 1 }
+                let _ = CamgPal.camg_ffmpeg_write(buf, frame_bytes)
+            }
+            let rc = CamgPal.camg_ffmpeg_close()
+            let elapsed = (CamgPal.camg_now_ns() - t0).to_f64() / 1_000_000.0
+            return ExportResult {
+                ok: rc == 0, output_path: out_path.clone(), format: fmt,
+                frames, elapsed_ms: elapsed, used_gpu_frames: gpu_cnt, used_cpu_frames: frames - gpu_cnt, used_ram_hits: 0,
+                message: if rc == 0 { "Rendered ${frames} vector frames in ${elapsed.to_i64()}ms!" } else { "FFmpeg exit ${rc}" },
+            }
+        }
+    }
+    ExportResult {
+        ok: false, output_path: out_path.clone(), format: fmt,
+        frames: 0, elapsed_ms: 0.0, used_gpu_frames: 0, used_cpu_frames: 0, used_ram_hits: 0,
+        message: "FFmpeg unavailable for vector video export",
+    }
+}

@@ -1,0 +1,156 @@
+namespace bloodcamg
+
+// Blood FFI bindings for BloodCAMG's minimal native D3D11 GPU + VirtualAlloc RAM Pool + Win32 UI shim.
+// All scene logic, animation math, templates, undo/redo, CPU parallel rendering, codecs, MCP, and UI live in Blood.
+
+pub extern service CamgPal {
+    // Timing, CPU & RAM telemetry
+    fn camg_now_ns() -> u64 = "camg_now_ns"
+    fn camg_sleep_ms(ms: u32) = "camg_sleep_ms"
+    fn camg_cpu_count() -> u32 = "camg_cpu_count"
+    fn camg_total_ram_bytes() -> u64 = "camg_total_ram_bytes"
+    fn camg_avail_ram_bytes() -> u64 = "camg_avail_ram_bytes"
+    fn camg_rss_bytes() -> u64 = "camg_rss_bytes"
+    fn camg_file_mtime_ms(@ptr path: [u8], len: u64) -> u64 = "camg_file_mtime_ms"
+    fn camg_open_path(@ptr path: [u8], len: u64) = "camg_open_path"
+    fn camg_copy_clipboard(@ptr text: [u8], len: u64) = "camg_copy_clipboard"
+    fn camg_dialog_save(@ptr filter: [u8], flen: u64, @ptr def_name: [u8], dlen: u64, @ptr mut out: [u8], cap: u64) -> i32 = "camg_dialog_save"
+    fn camg_dialog_open(@ptr filter: [u8], flen: u64, @ptr mut out: [u8], cap: u64) -> i32 = "camg_dialog_open"
+
+    // Direct3D 11 Hardware GPU Renderer (HLSL 5.0)
+    fn camg_gpu_available() -> i32 = "camg_gpu_available"
+    fn camg_gpu_name(@ptr mut out: [u8], cap: u64) -> u64 = "camg_gpu_name"
+    fn camg_gpu_vram_bytes() -> u64 = "camg_gpu_vram_bytes"
+    fn camg_gpu_render_bgra(
+        w: u32, h: u32,
+        @ptr params: [f32], params_n: u32,
+        @ptr layers: [f32], layer_count: u32,
+        @ptr mut out_bgra: [u8]
+    ) -> i32 = "camg_gpu_render_bgra"
+
+    // TrueType text overlay onto BGRA32 buffer (for crisp GPU & video export typography)
+    fn camg_draw_text_bgra(
+        @ptr mut bgra: [u8], w: u32, h: u32,
+        @ptr text: [u8], tlen: u64,
+        cx: f32, cy: f32, size_px: f32,
+        r: u8, g: u8, b: u8, opacity: f32, glow: f32
+    ) = "camg_draw_text_bgra"
+
+    // VirtualAlloc bounded LRU RAM Offload Frame Cache Pool
+    fn camg_ram_set_budget_mb(mb: u32) = "camg_ram_set_budget_mb"
+    fn camg_ram_clear() = "camg_ram_clear"
+    fn camg_ram_get(hash: u64, w: u32, h: u32, @ptr mut out_bgra: [u8]) -> i32 = "camg_ram_get"
+    fn camg_ram_has_frame(frame_idx: u32, hash: u64) -> i32 = "camg_ram_has_frame"
+    fn camg_ram_put(hash: u64, frame_idx: u32, w: u32, h: u32, @ptr bgra: [u8]) = "camg_ram_put"
+    fn camg_ram_stats(@ptr mut out6: [u64]) = "camg_ram_stats"
+
+    // Native Win32 Studio Window & Double-Buffered ClearType UI Canvas
+    fn camg_win_open(@ptr title: [u8], tlen: u64, w: u32, h: u32) -> i32 = "camg_win_open"
+    fn camg_win_poll(@ptr mut out4: [i32]) -> i32 = "camg_win_poll"
+    fn camg_win_size(@ptr mut out2: [i32]) = "camg_win_size"
+    fn camg_win_dpi() -> u32 = "camg_win_dpi"
+    fn camg_ui_begin(w: u32, h: u32, bg_rgb: u32) = "camg_ui_begin"
+    fn camg_ui_fill_grad_v(x: i32, y: i32, w: i32, h: i32, c0: u32, c1: u32) = "camg_ui_fill_grad_v"
+    fn camg_ui_round_rect(x: i32, y: i32, w: i32, h: i32, rad: i32, fill_rgb: u32, border_rgb: u32) = "camg_ui_round_rect"
+    fn camg_ui_round_rect_thick(x: i32, y: i32, w: i32, h: i32, rad: i32, thick: i32, fill_rgb: u32, border_rgb: u32) = "camg_ui_round_rect_thick"
+    fn camg_ui_circle(cx: i32, cy: i32, r: i32, fill_rgb: u32, border_rgb: u32) = "camg_ui_circle"
+    fn camg_ui_line(x1: i32, y1: i32, x2: i32, y2: i32, thick: i32, rgb: u32) = "camg_ui_line"
+    fn camg_ui_rect_outline(x: i32, y: i32, w: i32, h: i32, thick: i32, rgb: u32) = "camg_ui_rect_outline"
+    fn camg_ui_text(
+        x: i32, y: i32, w: i32, h: i32,
+        @ptr text: [u8], tlen: u64,
+        font_px: i32, bold: i32, rgb: u32, align: i32
+    ) = "camg_ui_text"
+    fn camg_ui_blit_bgra(
+        @ptr bgra: [u8], sw: u32, sh: u32,
+        dx: i32, dy: i32, dw: i32, dh: i32
+    ) = "camg_ui_blit_bgra"
+    fn camg_ui_present() = "camg_ui_present"
+    fn camg_ui_save_bmp(@ptr path: [u8], plen: u64) -> i32 = "camg_ui_save_bmp"
+    fn camg_win_close() = "camg_win_close"
+
+    // FFmpeg MP4/GIF/WebM pipe
+    fn camg_ffmpeg_find(@ptr mut out: [u8], cap: u64) -> i32 = "camg_ffmpeg_find"
+    fn camg_ffmpeg_open(@ptr cmd: [u8], clen: u64) -> i32 = "camg_ffmpeg_open"
+    fn camg_ffmpeg_write(@ptr bgra: [u8], bytes: u64) -> i32 = "camg_ffmpeg_write"
+    fn camg_ffmpeg_close() -> i32 = "camg_ffmpeg_close"
+
+    // Live Programmable Vector Graphics (GDI+ AA paths, transforms, ANY font + outline)
+    fn camg_vec_begin(@ptr mut bgra: [u8], w: u32, h: u32) -> i32 = "camg_vec_begin"
+    fn camg_vec_end() = "camg_vec_end"
+    fn camg_vec_clear(rgba: u32) = "camg_vec_clear"
+    fn camg_vec_push(tx: f32, ty: f32, rot_deg: f32, sx: f32, sy: f32) = "camg_vec_push"
+    fn camg_vec_pop() = "camg_vec_pop"
+    fn camg_vec_rect(x: f32, y: f32, w: f32, h: f32, r: f32, fill_rgba: u32, stroke_rgba: u32, sw: f32) = "camg_vec_rect"
+    fn camg_vec_ellipse(cx: f32, cy: f32, rx: f32, ry: f32, fill_rgba: u32, stroke_rgba: u32, sw: f32) = "camg_vec_ellipse"
+    fn camg_vec_line(x1: f32, y1: f32, x2: f32, y2: f32, stroke_rgba: u32, sw: f32) = "camg_vec_line"
+    fn camg_vec_poly(@ptr xy: [f32], count: u32, fill_rgba: u32, stroke_rgba: u32, sw: f32) = "camg_vec_poly"
+    fn camg_vec_arc(cx: f32, cy: f32, rx: f32, ry: f32, start_deg: f32, sweep_deg: f32, fill_rgba: u32, stroke_rgba: u32, sw: f32) = "camg_vec_arc"
+    fn camg_vec_text(
+        @ptr text: [u8], tlen: u64,
+        @ptr font_name: [u8], flen: u64,
+        x: f32, y: f32, size_px: f32, bold: i32, align: i32,
+        fill_rgba: u32, outline_rgba: u32, outline_w: f32,
+        shadow_dx: f32, shadow_dy: f32, shadow_rgba: u32
+    ) = "camg_vec_text"
+
+    // Live Runtime HLSL 5.0 Custom Shader Compiler (NO engine recompile!)
+    fn camg_shader_compile_bg(@ptr hlsl: [u8], len: u64) -> i32 = "camg_shader_compile_bg"
+    fn camg_shader_last_error(@ptr mut out: [u8], cap: u64) -> u64 = "camg_shader_last_error"
+    fn camg_shader_has_bg() -> i32 = "camg_shader_has_bg"
+    fn camg_shader_render_bg(w: u32, h: u32, time_s: f32, c0_rgba: u32, c1_rgba: u32, @ptr mut out_bgra: [u8]) -> i32 = "camg_shader_render_bg"
+}
+
+pub fn gpu_adapter_name() -> str needs { CamgPal } {
+    let buf = Vec.filled<u8>(128, 0u8)
+    let n = CamgPal.camg_gpu_name(mut buf, 128)
+    if n == 0 {
+        return "CPU Only"
+    }
+    let slice = buf.view_of()[0..n]
+    try { std.text.from_utf8_slice(slice)? } catch { _ => "GPU" }
+}
+
+pub fn ffmpeg_exe_path() -> Option<str> needs { CamgPal } {
+    let buf = Vec.filled<u8>(512, 0u8)
+    let n = CamgPal.camg_ffmpeg_find(mut buf, 512)
+    if n <= 0 {
+        return .None
+    }
+    let s = try { std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()])? } catch { _ => "" }
+    if s.len() > 0 { .Some(s) } else { .None }
+}
+
+pub fn file_mtime_ms(path: str) -> u64 needs { CamgPal } {
+    let pb: [u8] = path
+    CamgPal.camg_file_mtime_ms(pb, pb.len())
+}
+
+pub fn copy_to_clipboard(text: str) needs { CamgPal } {
+    let tb: [u8] = text
+    CamgPal.camg_copy_clipboard(tb, tb.len())
+}
+
+pub fn open_os_path(path: str) needs { CamgPal } {
+    let pb: [u8] = path
+    CamgPal.camg_open_path(pb, pb.len())
+}
+
+pub fn save_file_dialog(filter: str, def_name: str) -> Option<str> needs { CamgPal } {
+    let fb: [u8] = filter
+    let db: [u8] = def_name
+    let out = Vec.filled<u8>(1024, 0u8)
+    let n = CamgPal.camg_dialog_save(fb, fb.len(), db, db.len(), mut out, 1024)
+    if n <= 0 { return .None }
+    let s = try { std.text.from_utf8_slice(out.view_of()[0..n.to_u64()])? } catch { _ => "" }
+    if s.len() > 0 { .Some(s) } else { .None }
+}
+
+pub fn open_file_dialog(filter: str) -> Option<str> needs { CamgPal } {
+    let fb: [u8] = filter
+    let out = Vec.filled<u8>(1024, 0u8)
+    let n = CamgPal.camg_dialog_open(fb, fb.len(), mut out, 1024)
+    if n <= 0 { return .None }
+    let s = try { std.text.from_utf8_slice(out.view_of()[0..n.to_u64()])? } catch { _ => "" }
+    if s.len() > 0 { .Some(s) } else { .None }
+}

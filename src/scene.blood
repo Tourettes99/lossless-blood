@@ -1,0 +1,587 @@
+namespace bloodcamg
+
+// Core CAMG 2D Motion Graphics Scene Graph — 100% Pure Blood
+// Designed to be effortless for a 4-year-old AND ultra-capable for pros & AI agents!
+
+pub const PI: f64 = 3.14159265358979323846
+pub const TAU: f64 = 6.28318530717958647692
+
+@derive(Copy, Eq, Show)
+pub struct Color {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8 = 255,
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color { r, g, b, a: 255 }
+}
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color { r, g, b, a }
+}
+
+pub fn color_to_u32(c: Color) -> u32 {
+    (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32()
+}
+
+pub fn color_from_u32(v: u32) -> Color {
+    Color {
+        r: ((v >> 16) & 255).to_u8(),
+        g: ((v >> 8) & 255).to_u8(),
+        b: (v & 255).to_u8(),
+        a: 255,
+    }
+}
+
+pub fn color_to_hex(c: Color) -> str {
+    let digits = "0123456789abcdef"
+    let b = std.bytes.Bytes.with_capacity(7)
+    b.push_byte(35) // '#'
+    b.push_byte(digits.byte((c.r / 16).to_u64()))
+    b.push_byte(digits.byte((c.r % 16).to_u64()))
+    b.push_byte(digits.byte((c.g / 16).to_u64()))
+    b.push_byte(digits.byte((c.g % 16).to_u64()))
+    b.push_byte(digits.byte((c.b / 16).to_u64()))
+    b.push_byte(digits.byte((c.b % 16).to_u64()))
+    b.into_str_lossy()
+}
+
+priv fn hex_digit(ch: u8) -> i32 {
+    if ch >= 48 && ch <= 57 { (ch - 48).to_i32() }
+    else if ch >= 65 && ch <= 70 { (ch - 55).to_i32() }
+    else if ch >= 97 && ch <= 102 { (ch - 87).to_i32() }
+    else { -1 }
+}
+
+pub fn parse_hex_color(s: str, fallback: Color) -> Color {
+    let t = s.trim()
+    let start: u64 = if t.len() > 0 && t.byte(0) == 35 { 1 } else { 0 }
+    let n = t.len() - start
+    if n == 6 || n == 8 {
+        let r0 = hex_digit(t.byte(start))
+        let r1 = hex_digit(t.byte(start + 1))
+        let g0 = hex_digit(t.byte(start + 2))
+        let g1 = hex_digit(t.byte(start + 3))
+        let b0 = hex_digit(t.byte(start + 4))
+        let b1 = hex_digit(t.byte(start + 5))
+        if r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0 { return fallback }
+        let a = if n == 8 {
+            let a0 = hex_digit(t.byte(start + 6))
+            let a1 = hex_digit(t.byte(start + 7))
+            if a0 < 0 || a1 < 0 { 255u8 } else { (a0 * 16 + a1).to_u8() }
+        } else { 255u8 }
+        Color {
+            r: (r0 * 16 + r1).to_u8(),
+            g: (g0 * 16 + g1).to_u8(),
+            b: (b0 * 16 + b1).to_u8(),
+            a,
+        }
+    } else if n == 3 {
+        let r0 = hex_digit(t.byte(start))
+        let g0 = hex_digit(t.byte(start + 1))
+        let b0 = hex_digit(t.byte(start + 2))
+        if r0 < 0 || g0 < 0 || b0 < 0 { return fallback }
+        Color { r: (r0 * 17).to_u8(), g: (g0 * 17).to_u8(), b: (b0 * 17).to_u8(), a: 255 }
+    } else {
+        fallback
+    }
+}
+
+pub fn color_lerp(a: Color, b: Color, t: f64) -> Color {
+    let k = clamp01(t)
+    Color {
+        r: clamp_u8(a.r.to_f64() + (b.r.to_f64() - a.r.to_f64()) * k),
+        g: clamp_u8(a.g.to_f64() + (b.g.to_f64() - a.g.to_f64()) * k),
+        b: clamp_u8(a.b.to_f64() + (b.b.to_f64() - a.b.to_f64()) * k),
+        a: clamp_u8(a.a.to_f64() + (b.a.to_f64() - a.a.to_f64()) * k),
+    }
+}
+
+pub fn clamp01(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn clamp_u8(x: f64) -> u8 {
+    if x <= 0.0 { 0 } else if x >= 255.0 { 255 } else { (x + 0.5).to_u8() }
+}
+
+// 10 friendly shape stickers (mapped to GPU/CPU shader kind IDs 0..9)
+pub const SHAPE_CIRCLE: u32 = 0
+pub const SHAPE_RECT: u32 = 1
+pub const SHAPE_STAR: u32 = 2
+pub const SHAPE_HEART: u32 = 3
+pub const SHAPE_RING: u32 = 4
+pub const SHAPE_TRIANGLE: u32 = 5
+pub const SHAPE_DIAMOND: u32 = 6
+pub const SHAPE_TEXT: u32 = 7
+pub const SHAPE_SPARKLE: u32 = 8
+pub const SHAPE_WAVE: u32 = 9
+pub const SHAPE_INK_BLOCK: u32 = 10
+pub const SHAPE_CROSSHAIR: u32 = 11
+
+pub fn shape_name(kind: u32) -> str {
+    match kind {
+        0 => "circle",
+        1 => "rect",
+        2 => "star",
+        3 => "heart",
+        4 => "ring",
+        5 => "triangle",
+        6 => "diamond",
+        7 => "text",
+        8 => "sparkle",
+        9 => "wave",
+        10 => "block",
+        11 => "crosshair",
+        _ => "circle",
+    }
+}
+
+pub fn shape_label(kind: u32) -> str {
+    match kind {
+        0 => "Ball",
+        1 => "Card",
+        2 => "Star",
+        3 => "Heart",
+        4 => "Ring",
+        5 => "Wedge",
+        6 => "Gem",
+        7 => "Text",
+        8 => "Sparkle",
+        9 => "Wave",
+        10 => "Block",
+        11 => "Cross",
+        _ => "Ball",
+    }
+}
+
+pub fn parse_shape(s: str) -> u32 {
+    let k = s.trim()
+    match k {
+        "circle" | "ball" | "orb" => SHAPE_CIRCLE,
+        "rect" | "round_rect" | "card" | "box" => SHAPE_RECT,
+        "star" => SHAPE_STAR,
+        "heart" => SHAPE_HEART,
+        "ring" | "donut" => SHAPE_RING,
+        "triangle" | "wedge" | "arrow" => SHAPE_TRIANGLE,
+        "diamond" | "gem" => SHAPE_DIAMOND,
+        "text" | "title" | "label" => SHAPE_TEXT,
+        "sparkle" | "particles" | "confetti" => SHAPE_SPARKLE,
+        "wave" | "ribbon" => SHAPE_WAVE,
+        "block" | "ink_block" | "tile" | "cube" => SHAPE_INK_BLOCK,
+        "crosshair" | "cross" | "plus" => SHAPE_CROSSHAIR,
+        _ => SHAPE_CIRCLE,
+    }
+}
+
+// 9 effortless motion presets ("How should it move?")
+pub const MOTION_STILL: u32 = 0
+pub const MOTION_BOUNCE: u32 = 1
+pub const MOTION_SPIN: u32 = 2
+pub const MOTION_FLOAT: u32 = 3
+pub const MOTION_ZOOM: u32 = 4
+pub const MOTION_WIGGLE: u32 = 5
+pub const MOTION_ORBIT: u32 = 6
+pub const MOTION_SLIDE: u32 = 7
+pub const MOTION_PULSE: u32 = 8
+
+pub fn motion_name(m: u32) -> str {
+    match m {
+        0 => "still",
+        1 => "bounce",
+        2 => "spin",
+        3 => "float",
+        4 => "zoom",
+        5 => "wiggle",
+        6 => "orbit",
+        7 => "slide",
+        8 => "pulse",
+        _ => "still",
+    }
+}
+
+pub fn motion_label(m: u32) -> str {
+    match m {
+        0 => "Still",
+        1 => "Bounce",
+        2 => "Spin",
+        3 => "Float",
+        4 => "Zoom",
+        5 => "Wiggle",
+        6 => "Orbit",
+        7 => "Slide",
+        8 => "Pulse",
+        _ => "Still",
+    }
+}
+
+pub fn parse_motion(s: str) -> u32 {
+    match s.trim() {
+        "still" | "none" | "static" => MOTION_STILL,
+        "bounce" | "hop" | "jump" => MOTION_BOUNCE,
+        "spin" | "rotate" => MOTION_SPIN,
+        "float" | "bob" | "drift" => MOTION_FLOAT,
+        "zoom" | "pop" | "grow" => MOTION_ZOOM,
+        "wiggle" | "shake" | "dance" => MOTION_WIGGLE,
+        "orbit" | "swirl" => MOTION_ORBIT,
+        "slide" | "sweep" => MOTION_SLIDE,
+        "pulse" | "beat" => MOTION_PULSE,
+        _ => MOTION_FLOAT,
+    }
+}
+
+// 5 easing curves
+pub const EASE_LINEAR: u32 = 0
+pub const EASE_SMOOTH: u32 = 1
+pub const EASE_BOUNCY: u32 = 2
+pub const EASE_ELASTIC: u32 = 3
+pub const EASE_SNAP: u32 = 4
+
+pub fn ease_name(e: u32) -> str {
+    match e {
+        0 => "linear",
+        1 => "smooth",
+        2 => "bouncy",
+        3 => "elastic",
+        4 => "snap",
+        _ => "smooth",
+    }
+}
+
+pub fn ease_label(e: u32) -> str {
+    match e {
+        0 => "Linear",
+        1 => "Smooth",
+        2 => "Bouncy",
+        3 => "Elastic",
+        4 => "Snap",
+        _ => "Smooth",
+    }
+}
+
+pub fn parse_ease(s: str) -> u32 {
+    match s.trim() {
+        "linear" => EASE_LINEAR,
+        "smooth" | "cubic" | "ease" => EASE_SMOOTH,
+        "bouncy" | "back" | "bounce" => EASE_BOUNCY,
+        "elastic" | "spring" => EASE_ELASTIC,
+        "snap" | "expo" | "fast" => EASE_SNAP,
+        _ => EASE_SMOOTH,
+    }
+}
+
+// 7 animated background styles
+pub const BG_GRADIENT: u32 = 0
+pub const BG_AURORA: u32 = 1
+pub const BG_STARFIELD: u32 = 2
+pub const BG_WAVES: u32 = 3
+pub const BG_GRID: u32 = 4
+pub const BG_SOLID: u32 = 5
+pub const BG_EDITORIAL: u32 = 6
+pub const BG_PAPER: u32 = 7
+
+pub fn bg_name(b: u32) -> str {
+    match b {
+        0 => "gradient",
+        1 => "aurora",
+        2 => "starfield",
+        3 => "waves",
+        4 => "grid",
+        5 => "solid",
+        6 => "editorial",
+        7 => "paper",
+        _ => "gradient",
+    }
+}
+
+pub fn bg_label(b: u32) -> str {
+    match b {
+        0 => "Glow",
+        1 => "Aurora",
+        2 => "Stars",
+        3 => "Waves",
+        4 => "Grid",
+        5 => "Solid",
+        6 => "Cinema",
+        7 => "Paper",
+        _ => "Glow",
+    }
+}
+
+pub fn parse_bg(s: str) -> u32 {
+    match s.trim() {
+        "gradient" | "glow" => BG_GRADIENT,
+        "aurora" => BG_AURORA,
+        "starfield" | "stars" | "space" => BG_STARFIELD,
+        "waves" => BG_WAVES,
+        "grid" | "retro" => BG_GRID,
+        "solid" | "flat" => BG_SOLID,
+        "editorial" | "cinema" | "enterprise" | "minimal" => BG_EDITORIAL,
+        "paper" | "parchment" | "bone" | "risograph" => BG_PAPER,
+        _ => BG_GRADIENT,
+    }
+}
+
+// Render engine modes
+pub const ENGINE_AUTO: u32 = 0
+pub const ENGINE_GPU: u32 = 1
+pub const ENGINE_CPU: u32 = 2
+pub const ENGINE_RAM: u32 = 3
+
+pub fn engine_label(e: u32) -> str {
+    match e {
+        0 => "AUTO",
+        1 => "GPU",
+        2 => "CPU",
+        3 => "RAM",
+        _ => "AUTO",
+    }
+}
+
+// 12 bold bloody-candy swatch colors (high contrast on dark crimson studio!)
+pub fn candy_swatches() -> Vec<Color> {
+    let v = Vec.with_capacity<Color>(12)
+    v.push(rgb(255, 31, 75))   // Arterial Scarlet
+    v.push(rgb(225, 29, 72))   // Crimson Blood
+    v.push(rgb(159, 18, 57))   // Deep Ruby
+    v.push(rgb(251, 113, 133)) // Rose Plasma
+    v.push(rgb(255, 94, 58))   // Ember Flare
+    v.push(rgb(251, 191, 36))  // Molten Gold
+    v.push(rgb(255, 241, 242)) // Bone White
+    v.push(rgb(52, 211, 153))  // Bio Mint
+    v.push(rgb(56, 189, 248))  // Cold Cyan
+    v.push(rgb(168, 85, 247))  // Violet Vein
+    v.push(rgb(136, 19, 55))   // Dark Clot
+    v.push(rgb(31, 10, 18))    // Obsidian
+    v
+}
+
+// 8 joyful one-click LOOK themes (Blood is #0 — signature default!)
+pub struct ThemeLook {
+    name: str,
+    bg0: Color,
+    bg1: Color,
+    accent: Color,
+}
+
+pub fn get_theme(idx: u32) -> ThemeLook {
+    match idx % 8 {
+        0 => ThemeLook { name: "Blood",  bg0: rgb(16, 4, 8),    bg1: rgb(68, 8, 22),   accent: rgb(255, 31, 75) },
+        1 => ThemeLook { name: "Vein",   bg0: rgb(12, 3, 10),   bg1: rgb(52, 8, 38),   accent: rgb(225, 29, 72) },
+        2 => ThemeLook { name: "Ember",  bg0: rgb(20, 6, 4),    bg1: rgb(92, 20, 14),  accent: rgb(255, 94, 58) },
+        3 => ThemeLook { name: "Neon",   bg0: rgb(8, 12, 28),   bg1: rgb(16, 36, 72),  accent: rgb(0, 240, 255) },
+        4 => ThemeLook { name: "Candy",  bg0: rgb(26, 18, 52),  bg1: rgb(74, 26, 86),  accent: rgb(255, 86, 152) },
+        5 => ThemeLook { name: "Ocean",  bg0: rgb(7, 28, 52),   bg1: rgb(14, 78, 112), accent: rgb(56, 224, 200) },
+        6 => ThemeLook { name: "Space",  bg0: rgb(6, 7, 18),    bg1: rgb(28, 20, 62),  accent: rgb(167, 139, 250) },
+        _ => ThemeLook { name: "Gold",   bg0: rgb(20, 10, 6),   bg1: rgb(64, 24, 14),  accent: rgb(255, 198, 54) },
+    }
+}
+
+pub struct Keyframe {
+    time_s: f64,
+    x: f64,
+    y: f64,
+    scale: f64,
+    rot_deg: f64,
+    opacity: f64,
+    color: Color,
+    ease: u32 = EASE_SMOOTH,
+}
+
+pub fn Keyframe.clone_kf(k: Keyframe) -> Keyframe {
+    Keyframe {
+        time_s: k.time_s,
+        x: k.x,
+        y: k.y,
+        scale: k.scale,
+        rot_deg: k.rot_deg,
+        opacity: k.opacity,
+        color: k.color,
+        ease: k.ease,
+    }
+}
+
+pub struct Layer {
+    id: u64,
+    name: str,
+    kind: u32,
+    x: f64,          // 0..1 of canvas width
+    y: f64,          // 0..1 of canvas height
+    w: f64,          // half-width in canvas height units
+    h: f64,          // half-height in canvas height units
+    rot_deg: f64,
+    opacity: f64,
+    glow: f64,       // 0..1.5
+    color: Color,
+    color2: Color,
+    motion: u32,
+    speed: f64,      // 0.2..3.0
+    extra: f64,      // radius / thickness / seed
+    text: str,
+    visible: bool = true,
+    start_s: f64 = 0.0,
+    end_s: f64 = 999.0,
+    fade_s: f64 = 0.0,
+    keyframes: Vec<Keyframe>,
+}
+
+pub fn clone_layer(src: Layer) -> Layer {
+    let kfs = Vec.with_capacity<Keyframe>(src.keyframes.len())
+    for i in 0..src.keyframes.len() {
+        kfs.push(Keyframe.clone_kf(src.keyframes[i]))
+    }
+    Layer {
+        id: src.id,
+        name: src.name.clone(),
+        kind: src.kind,
+        x: src.x,
+        y: src.y,
+        w: src.w,
+        h: src.h,
+        rot_deg: src.rot_deg,
+        opacity: src.opacity,
+        glow: src.glow,
+        color: src.color,
+        color2: src.color2,
+        motion: src.motion,
+        speed: src.speed,
+        extra: src.extra,
+        text: src.text.clone(),
+        visible: src.visible,
+        start_s: src.start_s,
+        end_s: src.end_s,
+        fade_s: src.fade_s,
+        keyframes: kfs,
+    }
+}
+
+pub fn make_default_layer(id: u64, kind: u32, x: f64, y: f64, col: Color) -> Layer {
+    let col2 = color_lerp(col, rgb(255, 255, 255), 0.35)
+    let (w, h, extra, motion, txt): (f64, f64, f64, u32, str) = match kind {
+        SHAPE_CIRCLE   => (0.11, 0.11, 0.0, MOTION_BOUNCE, ""),
+        SHAPE_RECT     => (0.16, 0.10, 0.035, MOTION_FLOAT, ""),
+        SHAPE_STAR     => (0.12, 0.12, 0.0, MOTION_SPIN, ""),
+        SHAPE_HEART    => (0.12, 0.12, 0.0, MOTION_PULSE, ""),
+        SHAPE_RING     => (0.15, 0.15, 0.022, MOTION_PULSE, ""),
+        SHAPE_TRIANGLE => (0.11, 0.11, 0.0, MOTION_WIGGLE, ""),
+        SHAPE_DIAMOND  => (0.11, 0.13, 0.0, MOTION_SPIN, ""),
+        SHAPE_TEXT     => (0.28, 0.10, 0.0, MOTION_BOUNCE, "HELLO!"),
+        SHAPE_SPARKLE  => (0.24, 0.24, (id % 97).to_f64() + 1.0, MOTION_STILL, ""),
+        SHAPE_WAVE     => (0.34, 0.11, 0.022, MOTION_FLOAT, ""),
+        _ => (0.11, 0.11, 0.0, MOTION_BOUNCE, ""),
+    }
+    Layer {
+        id,
+        name: "${shape_label(kind)} ${id}",
+        kind,
+        x,
+        y,
+        w,
+        h,
+        rot_deg: 0.0,
+        opacity: 1.0,
+        glow: 0.45,
+        color: col,
+        color2: col2,
+        motion,
+        speed: 1.0,
+        extra,
+        text: txt,
+        visible: true,
+        keyframes: Vec.new<Keyframe>(),
+    }
+}
+
+pub struct Project {
+    title: str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    duration_s: f64,
+    bg_style: u32,
+    bg0: Color,
+    bg1: Color,
+    accent: Color,
+    theme_idx: u32,
+    vignette: f64,
+    next_id: u64,
+    layers: Vec<Layer>,
+}
+
+pub fn new_empty_project() -> Project {
+    let th = get_theme(0)
+    Project {
+        title: "My Cool Movie",
+        width: 960,
+        height: 540,
+        fps: 30,
+        duration_s: 4.0,
+        bg_style: BG_GRADIENT,
+        bg0: th.bg0,
+        bg1: th.bg1,
+        accent: th.accent,
+        theme_idx: 0,
+        vignette: 0.28,
+        next_id: 1,
+        layers: Vec.new<Layer>(),
+    }
+}
+
+pub fn clone_project(p: Project) -> Project {
+    let ls = Vec.with_capacity<Layer>(p.layers.len())
+    for i in 0..p.layers.len() {
+        ls.push(clone_layer(p.layers[i]))
+    }
+    Project {
+        title: p.title.clone(),
+        width: p.width,
+        height: p.height,
+        fps: p.fps,
+        duration_s: p.duration_s,
+        bg_style: p.bg_style,
+        bg0: p.bg0,
+        bg1: p.bg1,
+        accent: p.accent,
+        theme_idx: p.theme_idx,
+        vignette: p.vignette,
+        next_id: p.next_id,
+        layers: ls,
+    }
+}
+
+pub fn apply_theme(mut p: Project, theme_idx: u32) {
+    let th = get_theme(theme_idx)
+    p.theme_idx = theme_idx % 8
+    p.bg0 = th.bg0
+    p.bg1 = th.bg1
+    p.accent = th.accent
+}
+
+pub fn add_layer(mut p: Project, move layer: Layer) -> u64 {
+    let id = layer.id
+    p.layers.push(move layer)
+    if id >= p.next_id {
+        p.next_id = id + 1
+    }
+    id
+}
+
+pub fn find_layer_index(p: Project, id: u64) -> Option<u64> {
+    for i in 0..p.layers.len() {
+        if p.layers[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn total_frames(p: Project) -> u32 {
+    let f = (p.duration_s * p.fps.to_f64() + 0.5).to_i64()
+    std.num.clamp(f, 1, 1800).to_u32()
+}

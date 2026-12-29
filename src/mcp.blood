@@ -1,0 +1,441 @@
+namespace bloodcamg
+
+// Complete MCP 2024-11-05 JSON-RPC 2.0 Server over stdio (Pure Blood)
+// Allows ANY AI Agent to create, edit, animate, inspect, cache, and render 2D motion graphics!
+
+pub struct McpServer {
+    project: Project,
+    sync_path: str,
+    engine_mode: u32,
+    live_script: str,
+}
+
+pub fn make_mcp_server(sync_path: str, engine_mode: u32) -> McpServer {
+    McpServer {
+        project: build_template("blood_pulse", 960, 540),
+        sync_path: sync_path.clone(),
+        engine_mode,
+        live_script: "",
+    }
+}
+
+priv fn m_jstr(mut b: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {})
+}
+
+priv fn m_opt_str(n: std.json.DocNode, key: str, fb: str) -> str {
+    match n.get(key) { .Some(v) => v.as_str() ?? fb, .None => fb }
+}
+priv fn m_opt_f64(n: std.json.DocNode, key: str, fb: f64) -> f64 {
+    match n.get(key) { .Some(v) => v.as_f64() ?? fb, .None => fb }
+}
+priv fn m_opt_u64(n: std.json.DocNode, key: str, fb: u64) -> u64 {
+    match n.get(key) { .Some(v) => v.as_u64() ?? fb, .None => fb }
+}
+priv fn m_opt_bool(n: std.json.DocNode, key: str, fb: bool) -> bool {
+    match n.get(key) { .Some(v) => v.as_bool() ?? fb, .None => fb }
+}
+
+priv fn sync_out(srv: McpServer) needs { std.sys.Fs } {
+    if srv.sync_path.len() > 0 {
+        let _ = save_project_file(srv.project, srv.sync_path)
+    }
+}
+
+priv fn rpc_tool_text(id_raw: str, text: str, is_err: bool) -> str {
+    let b = std.bytes.Bytes.with_capacity(text.len() + 192)
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    b.push_str(id_raw)
+    b.push_str(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":")
+    m_jstr(mut b, text)
+    b.push_str("}]")
+    if is_err { b.push_str(",\"isError\":true") }
+    b.push_str("}}")
+    b.into_str_lossy()
+}
+
+priv fn rpc_error(id_raw: str, code: i64, msg: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(msg.len() + 128)
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    b.push_str(id_raw)
+    b.push_str(",\"error\":{\"code\":")
+    b.push_i64(code)
+    b.push_str(",\"message\":")
+    m_jstr(mut b, msg)
+    b.push_str("}}")
+    b.into_str_lossy()
+}
+
+pub fn mcp_tools_list_json(id_raw: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(4096)
+    b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    b.push_str(id_raw)
+    b.push_str(",\"result\":{\"tools\":[")
+    b.push_str("{\"name\":\"camg_new_project\",\"description\":\"Create a fresh 2D motion graphics project.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"width\":{\"type\":\"integer\",\"default\":960},\"height\":{\"type\":\"integer\",\"default\":540},\"fps\":{\"type\":\"integer\",\"default\":30},\"duration_s\":{\"type\":\"number\",\"default\":4.0},\"theme_idx\":{\"type\":\"integer\",\"default\":0},\"bg_style\":{\"type\":\"string\",\"enum\":[\"gradient\",\"aurora\",\"starfield\",\"waves\",\"grid\",\"solid\",\"editorial\",\"paper\"]},\"bg0\":{\"type\":\"string\"},\"bg1\":{\"type\":\"string\"},\"accent\":{\"type\":\"string\"},\"vignette\":{\"type\":\"number\"}}}},")
+    b.push_str("{\"name\":\"camg_apply_template\",\"description\":\"Apply a one-click animated template: bouncy_hello, neon_pulse, space_party, happy_hearts, techno_wave, sticker_dance, or magic_random.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"template\":{\"type\":\"string\"},\"seed\":{\"type\":\"integer\",\"default\":42}},\"required\":[\"template\"]}},")
+    b.push_str("{\"name\":\"camg_list_templates\",\"description\":\"List all templates, shapes, motion presets, easings, background styles, and live GPU/CPU/RAM hardware telemetry.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
+    b.push_str("{\"name\":\"camg_add_layer\",\"description\":\"Add a 2D animated layer (block/crosshair/text/etc.) with optional in/out timing.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"circle\",\"rect\",\"star\",\"heart\",\"ring\",\"triangle\",\"diamond\",\"text\",\"sparkle\",\"wave\",\"block\",\"crosshair\"]},\"text\":{\"type\":\"string\"},\"x\":{\"type\":\"number\",\"default\":0.5},\"y\":{\"type\":\"number\",\"default\":0.5},\"w\":{\"type\":\"number\"},\"h\":{\"type\":\"number\"},\"extra\":{\"type\":\"number\"},\"color\":{\"type\":\"string\",\"default\":\"#cf2e3e\"},\"color2\":{\"type\":\"string\"},\"glow\":{\"type\":\"number\",\"default\":0.0},\"opacity\":{\"type\":\"number\",\"default\":1.0},\"rot_deg\":{\"type\":\"number\",\"default\":0.0},\"motion\":{\"type\":\"string\",\"enum\":[\"still\",\"bounce\",\"spin\",\"float\",\"zoom\",\"wiggle\",\"orbit\",\"slide\",\"pulse\"],\"default\":\"still\"},\"speed\":{\"type\":\"number\",\"default\":1.0},\"start_s\":{\"type\":\"number\",\"default\":0.0},\"end_s\":{\"type\":\"number\",\"default\":999.0},\"fade_s\":{\"type\":\"number\",\"default\":0.0}},\"required\":[\"kind\"]}},")
+    b.push_str("{\"name\":\"camg_update_layer\",\"description\":\"Update any property of an existing layer by id.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"w\":{\"type\":\"number\"},\"h\":{\"type\":\"number\"},\"extra\":{\"type\":\"number\"},\"rot_deg\":{\"type\":\"number\"},\"opacity\":{\"type\":\"number\"},\"glow\":{\"type\":\"number\"},\"color\":{\"type\":\"string\"},\"color2\":{\"type\":\"string\"},\"motion\":{\"type\":\"string\"},\"speed\":{\"type\":\"number\"},\"text\":{\"type\":\"string\"},\"visible\":{\"type\":\"boolean\"},\"start_s\":{\"type\":\"number\"},\"end_s\":{\"type\":\"number\"},\"fade_s\":{\"type\":\"number\"}},\"required\":[\"id\"]}},")
+    b.push_str("{\"name\":\"camg_remove_layer\",\"description\":\"Remove a layer by id.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"}},\"required\":[\"id\"]}},")
+    b.push_str("{\"name\":\"camg_add_keyframe\",\"description\":\"Pin a smooth/bouncy/elastic/snap/linear keyframe on a layer at time_s.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"time_s\":{\"type\":\"number\"},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"scale\":{\"type\":\"number\",\"default\":1.0},\"rot_deg\":{\"type\":\"number\",\"default\":0.0},\"opacity\":{\"type\":\"number\",\"default\":1.0},\"color\":{\"type\":\"string\"},\"ease\":{\"type\":\"string\",\"enum\":[\"linear\",\"smooth\",\"bouncy\",\"elastic\",\"snap\"],\"default\":\"bouncy\"}},\"required\":[\"id\",\"time_s\"]}},")
+    b.push_str("{\"name\":\"camg_get_scene\",\"description\":\"Get full current scene JSON (.camg.json format).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
+    b.push_str("{\"name\":\"camg_render_frame\",\"description\":\"Render one frame at time_s to a PNG file using the hybrid GPU+CPU+RAM pipeline.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"time_s\":{\"type\":\"number\",\"default\":0.5},\"output_path\":{\"type\":\"string\",\"default\":\"output/frame.png\"},\"engine\":{\"type\":\"string\",\"enum\":[\"auto\",\"gpu\",\"cpu\",\"ram\"],\"default\":\"auto\"}}}},")
+    b.push_str("{\"name\":\"camg_render_video\",\"description\":\"Render full motion graphic video (mp4/gif/webm via ffmpeg or pure-Blood apng fallback) with GPU+CPU+RAM metrics.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"output_path\":{\"type\":\"string\",\"default\":\"output/movie.mp4\"},\"format\":{\"type\":\"string\",\"enum\":[\"mp4\",\"gif\",\"webm\",\"apng\"],\"default\":\"mp4\"},\"engine\":{\"type\":\"string\",\"enum\":[\"auto\",\"gpu\",\"cpu\",\"ram\"],\"default\":\"auto\"},\"open_viewer\":{\"type\":\"boolean\",\"default\":false}}}},")
+    b.push_str("{\"name\":\"camg_save_project\",\"description\":\"Save the current scene to a .camg.json file.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},")
+    b.push_str("{\"name\":\"camg_load_project\",\"description\":\"Load a scene from a .camg.json file.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},")
+    b.push_str("{\"name\":\"camg_open_studio\",\"description\":\"Open a rendered file or launch the interactive Lossless Blood Studio window.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},")
+    b.push_str("{\"name\":\"camg_set_shader\",\"description\":\"Live-compile a custom HLSL 5.0 pixel shader for the background GPU pass at runtime (ZERO engine recompile!). Cbuffer b0 provides float4 uResTimeAspect (w,h,t,asp), float4 uBg0, float4 uBg1. Entrypoint: float4 main(VSOut inp) : SV_TARGET where VSOut has float4 pos : SV_POSITION; float2 uv : TEXCOORD0. Pass empty string to clear.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"hlsl\":{\"type\":\"string\"}},\"required\":[\"hlsl\"]}},")
+    b.push_str("{\"name\":\"camg_run_script\",\"description\":\"SINGLE-PASS ZERO-RECOMPILE VECTOR SCENE: supply a complete JSON vector program (width,height,fps,duration_s,bg0,bg1,optional shader_hlsl, and ops array with rect,box25d,frame,nested,circle,ellipse,arc,line,crosshair,poly,text,group + inline keyframes kf & motion presets). Optionally renders frame PNG and/or MP4 video in the SAME call!\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"script\":{\"type\":\"object\"},\"script_path\":{\"type\":\"string\"},\"save_script_path\":{\"type\":\"string\"},\"time_s\":{\"type\":\"number\",\"default\":1.5},\"render_frame_path\":{\"type\":\"string\"},\"render_video_path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"mp4\",\"gif\",\"webm\"],\"default\":\"mp4\"}}}}")
+    b.push_str("]}}")
+    b.into_str_lossy()
+}
+
+priv fn parse_engine_str(s: str, fallback: u32) -> u32 {
+    match s.trim() {
+        "gpu" => ENGINE_GPU,
+        "cpu" => ENGINE_CPU,
+        "ram" => ENGINE_RAM,
+        "auto" => ENGINE_AUTO,
+        _ => fallback,
+    }
+}
+
+pub fn handle_mcp_line(mut srv: McpServer, line: str) -> Option<str> needs { CamgPal, std.tasks.Tasks, std.sys.Fs } {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 { return .None }
+    let doc = try { std.json.Doc.parse(trimmed)? } catch { _ => return .Some(rpc_error("null", -32700, "Parse error")) }
+    let root = doc.root()
+    let id_raw = match root.get("id") {
+        .Some(v) => try { std.text.from_utf8_slice(v.raw_bytes())? } catch { _ => "null" },
+        .None => return .None, // Notification
+    }
+    let method = m_opt_str(root, "method", "")
+    match method {
+        "initialize" => {
+            .Some("{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"lossless-blood-mcp\",\"version\":\"2.0.0\"}}}")
+        },
+        "tools/list" => .Some(mcp_tools_list_json(id_raw)),
+        "tools/call" => {
+            let .Some(params) = root.get("params") else { return .Some(rpc_error(id_raw, -32602, "Missing params")) }
+            let name = m_opt_str(params, "name", "")
+            let args = params.get("arguments") ?? params
+            match name {
+                "camg_list_templates" => {
+                    let gname = gpu_adapter_name()
+                    let vram = CamgPal.camg_gpu_vram_bytes() / (1024u64 * 1024u64)
+                    let cpus = CamgPal.camg_cpu_count()
+                    let total_ram = CamgPal.camg_total_ram_bytes() / (1024u64 * 1024u64)
+                    let has_ff = ffmpeg_exe_path().is_some()
+                    let txt = "{\"templates\":[\"blood_pulse\",\"neon_pulse\",\"space_party\",\"happy_hearts\",\"techno_wave\",\"sticker_dance\",\"magic_random\"],\"shapes\":[\"circle\",\"rect\",\"star\",\"heart\",\"ring\",\"triangle\",\"diamond\",\"text\",\"sparkle\",\"wave\"],\"motions\":[\"still\",\"bounce\",\"spin\",\"float\",\"zoom\",\"wiggle\",\"orbit\",\"slide\",\"pulse\"],\"easings\":[\"linear\",\"smooth\",\"bouncy\",\"elastic\",\"snap\"],\"backgrounds\":[\"gradient\",\"aurora\",\"starfield\",\"waves\",\"grid\",\"solid\"],\"hardware\":{\"gpu\":\"${gname}\",\"vram_mb\":${vram},\"cpu_threads\":${cpus},\"system_ram_mb\":${total_ram},\"ffmpeg\":${if has_ff { "true" } else { "false" }}}}"
+                    .Some(rpc_tool_text(id_raw, txt, false))
+                },
+                "camg_new_project" => {
+                    let p = new_empty_project()
+                    p.title = m_opt_str(args, "title", "AI Movie")
+                    p.width = std.num.clamp(m_opt_u64(args, "width", 960).to_i64(), 128, 3840).to_u32()
+                    p.height = std.num.clamp(m_opt_u64(args, "height", 540).to_i64(), 128, 2160).to_u32()
+                    p.fps = std.num.clamp(m_opt_u64(args, "fps", 30).to_i64(), 6, 120).to_u32()
+                    p.duration_s = clamp_f64(m_opt_f64(args, "duration_s", 4.0), 0.5, 60.0)
+                    apply_theme(mut p, m_opt_u64(args, "theme_idx", 0).to_u32())
+                    if args.get("bg0") is .Some(v) { p.bg0 = parse_hex_color(v.as_str() ?? "#09090b", p.bg0) }
+                    if args.get("bg1") is .Some(v) { p.bg1 = parse_hex_color(v.as_str() ?? "#141418", p.bg1) }
+                    if args.get("accent") is .Some(v) { p.accent = parse_hex_color(v.as_str() ?? "#e11d48", p.accent) }
+                    if args.get("vignette") is .Some(v) { p.vignette = clamp_f64(v.as_f64() ?? 0.28, 0.0, 1.0) }
+                    p.bg_style = parse_bg(m_opt_str(args, "bg_style", "editorial"))
+                    srv.project = p
+                    CamgPal.camg_ram_clear()
+                    sync_out(srv)
+                    .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"title\":\"${srv.project.title}\"}", false))
+                },
+                "camg_apply_template" => {
+                    let tmpl = m_opt_str(args, "template", "bouncy_hello")
+                    srv.project = if tmpl == "magic_random" {
+                        build_magic_random(m_opt_u64(args, "seed", 42), srv.project.width, srv.project.height)
+                    } else {
+                        build_template(tmpl, srv.project.width, srv.project.height)
+                    }
+                    CamgPal.camg_ram_clear()
+                    sync_out(srv)
+                    .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"template\":\"${tmpl}\",\"layers\":${srv.project.layers.len()}}", false))
+                },
+                "camg_add_layer" => {
+                    let kind = parse_shape(m_opt_str(args, "kind", "circle"))
+                    let id = srv.project.next_id
+                    srv.project.next_id = id + 1
+                    let col = parse_hex_color(m_opt_str(args, "color", "#ff4d82"), rgb(255, 77, 130))
+                    let l = make_default_layer(id, kind, m_opt_f64(args, "x", 0.5), m_opt_f64(args, "y", 0.5), col)
+                    if args.get("w") is .Some(v) { l.w = clamp_f64(v.as_f64() ?? l.w, 0.0005, 2.0) }
+                    if args.get("h") is .Some(v) { l.h = clamp_f64(v.as_f64() ?? l.h, 0.0005, 2.0) }
+                    if args.get("color2") is .Some(v) { l.color2 = parse_hex_color(v.as_str() ?? "#ffffff", l.color2) }
+                    if args.get("extra") is .Some(v) { l.extra = v.as_f64() ?? l.extra }
+                    l.glow = clamp_f64(m_opt_f64(args, "glow", l.glow), 0.0, 2.5)
+                    l.opacity = clamp01(m_opt_f64(args, "opacity", 1.0))
+                    l.rot_deg = m_opt_f64(args, "rot_deg", 0.0)
+                    l.motion = parse_motion(m_opt_str(args, "motion", motion_name(l.motion)))
+                    l.speed = clamp_f64(m_opt_f64(args, "speed", 1.0), 0.1, 5.0)
+                    l.start_s = m_opt_f64(args, "start_s", 0.0)
+                    l.end_s = m_opt_f64(args, "end_s", 999.0)
+                    l.fade_s = clamp_f64(m_opt_f64(args, "fade_s", 0.0), 0.0, 5.0)
+                    if args.get("text") is .Some(v) { l.text = v.as_str() ?? l.text }
+                    let _ = add_layer(mut srv.project, move l)
+                    sync_out(srv)
+                    .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"id\":${id}}", false))
+                },
+                "camg_update_layer" => {
+                    let lid = m_opt_u64(args, "id", 0)
+                    if find_layer_index(srv.project, lid) is .Some(ix) {
+                        if args.get("x") is .Some(v) { srv.project.layers[ix].x = v.as_f64() ?? srv.project.layers[ix].x }
+                        if args.get("y") is .Some(v) { srv.project.layers[ix].y = v.as_f64() ?? srv.project.layers[ix].y }
+                        if args.get("w") is .Some(v) { srv.project.layers[ix].w = v.as_f64() ?? srv.project.layers[ix].w }
+                        if args.get("h") is .Some(v) { srv.project.layers[ix].h = v.as_f64() ?? srv.project.layers[ix].h }
+                        if args.get("rot_deg") is .Some(v) { srv.project.layers[ix].rot_deg = v.as_f64() ?? srv.project.layers[ix].rot_deg }
+                        if args.get("opacity") is .Some(v) { srv.project.layers[ix].opacity = clamp01(v.as_f64() ?? 1.0) }
+                        if args.get("glow") is .Some(v) { srv.project.layers[ix].glow = clamp_f64(v.as_f64() ?? 0.5, 0.0, 1.5) }
+                        if args.get("color") is .Some(v) { srv.project.layers[ix].color = parse_hex_color(v.as_str() ?? "#ff1f4b", srv.project.layers[ix].color) }
+                        if args.get("color2") is .Some(v) { srv.project.layers[ix].color2 = parse_hex_color(v.as_str() ?? "#ffffff", srv.project.layers[ix].color2) }
+                        if args.get("extra") is .Some(v) { srv.project.layers[ix].extra = v.as_f64() ?? srv.project.layers[ix].extra }
+                        if args.get("motion") is .Some(v) { srv.project.layers[ix].motion = parse_motion(v.as_str() ?? "float") }
+                        if args.get("speed") is .Some(v) { srv.project.layers[ix].speed = clamp_f64(v.as_f64() ?? 1.0, 0.1, 5.0) }
+                        if args.get("start_s") is .Some(v) { srv.project.layers[ix].start_s = v.as_f64() ?? srv.project.layers[ix].start_s }
+                        if args.get("end_s") is .Some(v) { srv.project.layers[ix].end_s = v.as_f64() ?? srv.project.layers[ix].end_s }
+                        if args.get("fade_s") is .Some(v) { srv.project.layers[ix].fade_s = clamp_f64(v.as_f64() ?? 0.0, 0.0, 5.0) }
+                        if args.get("text") is .Some(v) {
+                            if v.as_str() is .Some(nt) { srv.project.layers[ix].text = nt }
+                        }
+                        if args.get("visible") is .Some(v) { srv.project.layers[ix].visible = v.as_bool() ?? true }
+                        sync_out(srv)
+                        .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"id\":${lid}}", false))
+                    } else {
+                        .Some(rpc_tool_text(id_raw, "Layer ${lid} not found", true))
+                    }
+                },
+                "camg_remove_layer" => {
+                    let lid = m_opt_u64(args, "id", 0)
+                    if find_layer_index(srv.project, lid) is .Some(ix) {
+                        try { let _ = srv.project.layers.remove(ix)? } catch { _ => () }
+                        sync_out(srv)
+                        .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"removed\":${lid}}", false))
+                    } else {
+                        .Some(rpc_tool_text(id_raw, "Layer ${lid} not found", true))
+                    }
+                },
+                "camg_add_keyframe" => {
+                    let lid = m_opt_u64(args, "id", 0)
+                    if find_layer_index(srv.project, lid) is .Some(ix) {
+                        let l = srv.project.layers[ix]
+                        let col = if args.get("color") is .Some(v) { parse_hex_color(v.as_str() ?? "", l.color) } else { l.color }
+                        let kf = Keyframe {
+                            time_s: m_opt_f64(args, "time_s", 0.0),
+                            x: m_opt_f64(args, "x", l.x),
+                            y: m_opt_f64(args, "y", l.y),
+                            scale: clamp_f64(m_opt_f64(args, "scale", 1.0), 0.1, 5.0),
+                            rot_deg: m_opt_f64(args, "rot_deg", l.rot_deg),
+                            opacity: clamp01(m_opt_f64(args, "opacity", l.opacity)),
+                            color: col,
+                            ease: parse_ease(m_opt_str(args, "ease", "bouncy")),
+                        }
+                        srv.project.layers[ix].keyframes.push(kf)
+                        sync_out(srv)
+                        .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"keyframes\":${srv.project.layers[ix].keyframes.len()}}", false))
+                    } else {
+                        .Some(rpc_tool_text(id_raw, "Layer ${lid} not found", true))
+                    }
+                },
+                "camg_get_scene" => {
+                    .Some(rpc_tool_text(id_raw, encode_project_json(srv.project), false))
+                },
+                "camg_render_frame" => {
+                    let t = m_opt_f64(args, "time_s", 0.5)
+                    let out_p = m_opt_str(args, "output_path", "output/frame.png")
+                    let em = parse_engine_str(m_opt_str(args, "engine", "auto"), srv.engine_mode)
+                    let buf = Vec.filled<u8>(srv.project.width.to_u64() * srv.project.height.to_u64() * 4, 0u8)
+                    let st = render_frame_hybrid(srv.project, t, em, true, mut buf)
+                    let png = encode_png_from_bgra(srv.project.width, srv.project.height, buf.view_of())
+                    try {
+                        let dir = std.path.parent(out_p)?
+                        if dir.len() > 0 { std.sys.Fs.make_dir_all(dir)? }
+                    } catch { _ => () }
+                    let ok = try { std.sys.Fs.write(out_p, png)?; true } catch { _ => false }
+                    let rb = std.bytes.Bytes.with_capacity(256)
+                    rb.push_str("{\"ok\":${if ok { "true" } else { "false" }},\"path\":")
+                    m_jstr(mut rb, out_p)
+                    rb.push_str(",\"backend\":"); m_jstr(mut rb, st.backend)
+                    rb.push_str(",\"ms\":${st.total_ms},\"ram_used_mb\":${st.ram_used_mb},\"ram_hit_pct\":${st.ram_hit_pct}}")
+                    .Some(rpc_tool_text(id_raw, rb.into_str_lossy(), !ok))
+                },
+                "camg_render_video" => {
+                    let out_p = m_opt_str(args, "output_path", "output/movie.mp4")
+                    let fmt = m_opt_str(args, "format", "mp4")
+                    let em = parse_engine_str(m_opt_str(args, "engine", "auto"), srv.engine_mode)
+                    let res = export_project_video(srv.project, out_p, fmt, em)
+                    if res.ok && m_opt_bool(args, "open_viewer", false) {
+                        open_os_path(res.output_path)
+                    }
+                    let rb = std.bytes.Bytes.with_capacity(256)
+                    rb.push_str("{\"ok\":${if res.ok { "true" } else { "false" }},\"path\":")
+                    m_jstr(mut rb, res.output_path)
+                    rb.push_str(",\"format\":"); m_jstr(mut rb, res.format)
+                    rb.push_str(",\"frames\":${res.frames},\"elapsed_ms\":${res.elapsed_ms},\"gpu_frames\":${res.used_gpu_frames},\"cpu_frames\":${res.used_cpu_frames},\"ram_hits\":${res.used_ram_hits}}")
+                    .Some(rpc_tool_text(id_raw, rb.into_str_lossy(), !res.ok))
+                },
+                "camg_save_project" => {
+                    let p = m_opt_str(args, "path", "project.camg.json")
+                    let ok = save_project_file(srv.project, p)
+                    let rb = std.bytes.Bytes.with_capacity(192)
+                    rb.push_str("{\"ok\":${if ok { "true" } else { "false" }},\"path\":")
+                    m_jstr(mut rb, p)
+                    rb.push_str("}")
+                    .Some(rpc_tool_text(id_raw, rb.into_str_lossy(), !ok))
+                },
+                "camg_load_project" => {
+                    let p = m_opt_str(args, "path", "project.camg.json")
+                    if load_project_file(p) is .Some(np) {
+                        srv.project = np
+                        CamgPal.camg_ram_clear()
+                        sync_out(srv)
+                        .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"title\":\"${srv.project.title}\",\"layers\":${srv.project.layers.len()}}", false))
+                    } else {
+                        .Some(rpc_tool_text(id_raw, "Could not load ${p}", true))
+                    }
+                },
+                "camg_open_studio" => {
+                    let p = m_opt_str(args, "path", "")
+                    if p.len() > 0 { open_os_path(p) }
+                    .Some(rpc_tool_text(id_raw, "{\"ok\":true}", false))
+                },
+                "camg_set_shader" => {
+                    let hlsl = m_opt_str(args, "hlsl", "")
+                    let hb: [u8] = hlsl
+                    let rc = CamgPal.camg_shader_compile_bg(hb, hb.len())
+                    if rc == 0 {
+                        .Some(rpc_tool_text(id_raw, "{\"ok\":true,\"compiled\":${if hlsl.len() > 0 { "true" } else { "false" }}}", false))
+                    } else {
+                        let eb = Vec.filled<u8>(1024, 0u8)
+                        let en = CamgPal.camg_shader_last_error(mut eb, 1024)
+                        let emsg = try { std.text.from_utf8_slice(eb.view_of()[0..en])? } catch { _ => "Shader compile failed" }
+                        let rb = std.bytes.Bytes.with_capacity(emsg.len() + 64)
+                        rb.push_str("{\"ok\":false,\"error\":"); m_jstr(mut rb, emsg); rb.push_str("}")
+                        .Some(rpc_tool_text(id_raw, rb.into_str_lossy(), true))
+                    }
+                },
+                "camg_run_script" => {
+                    let raw_script = ""
+                    if args.get("script") is .Some(sn) {
+                        raw_script = try { std.text.from_utf8_slice(sn.raw_bytes())? } catch { _ => "" }
+                    } else if args.get("script_path") is .Some(spn) {
+                        let sp = spn.as_str() ?? ""
+                        raw_script = try { std.sys.Fs.read_text(sp)? } catch { _ => "" }
+                    } else if srv.live_script.len() > 0 {
+                        raw_script = srv.live_script.clone()
+                    }
+                    if raw_script.len() == 0 {
+                        return .Some(rpc_tool_text(id_raw, "{\"ok\":false,\"error\":\"Missing script or script_path\"}", true))
+                    }
+                    let .Some(meta) = inspect_vector_script(raw_script) else {
+                        return .Some(rpc_tool_text(id_raw, "{\"ok\":false,\"error\":\"Invalid JSON script\"}", true))
+                    }
+                    srv.live_script = raw_script.clone()
+
+                    // Optional live HLSL background shader embedded right inside the script!
+                    let shader_err = ""
+                    if (try { std.json.Doc.parse(raw_script)? } catch { _ => return .Some(rpc_tool_text(id_raw, "{\"ok\":false}", true)) }).root().get("shader_hlsl") is .Some(shn) {
+                        let sh_src = shn.as_str() ?? ""
+                        let shb: [u8] = sh_src
+                        let src_rc = CamgPal.camg_shader_compile_bg(shb, shb.len())
+                        if src_rc != 0 {
+                            let eb = Vec.filled<u8>(1024, 0u8)
+                            let en = CamgPal.camg_shader_last_error(mut eb, 1024)
+                            shader_err = try { std.text.from_utf8_slice(eb.view_of()[0..en])? } catch { _ => "HLSL error" }
+                        }
+                    }
+
+                    // Optional save script to disk for instant reuse / inspection
+                    if args.get("save_script_path") is .Some(ssp) {
+                        let sp = ssp.as_str() ?? ""
+                        if sp.len() > 0 {
+                            try {
+                                let d = std.path.parent(sp)?
+                                if d.len() > 0 { std.sys.Fs.make_dir_all(d)? }
+                            } catch { _ => () }
+                            try { std.sys.write_text(sp, srv.live_script)? } catch { _ => () }
+                        }
+                    }
+
+                    let frame_ok = true
+                    let frame_ms = 0.0
+                    let frame_lbl = "NONE"
+                    let frame_out = m_opt_str(args, "render_frame_path", "")
+                    if frame_out.len() > 0 {
+                        let t_s = m_opt_f64(args, "time_s", 1.5)
+                        let fbuf = Vec.filled<u8>(meta.width.to_u64() * meta.height.to_u64() * 4, 0u8)
+                        let (okf, lblf, msf) = render_vector_script_frame(srv.live_script, t_s, meta.width, meta.height, mut fbuf)
+                        frame_lbl = lblf
+                        frame_ms = msf
+                        if okf {
+                            let png = encode_png_from_bgra(meta.width, meta.height, fbuf.view_of())
+                            try {
+                                let d = std.path.parent(frame_out)?
+                                if d.len() > 0 { std.sys.Fs.make_dir_all(d)? }
+                            } catch { _ => () }
+                            frame_ok = try { std.sys.Fs.write(frame_out, png)?; true } catch { _ => false }
+                        } else {
+                            frame_ok = false
+                        }
+                    }
+
+                    let vid_ok = true
+                    let vid_frames: u32 = 0
+                    let vid_ms = 0.0
+                    let vid_out = m_opt_str(args, "render_video_path", "")
+                    if vid_out.len() > 0 {
+                        let fmt = m_opt_str(args, "format", "mp4")
+                        let vres = export_vector_script_video(srv.live_script, vid_out, fmt)
+                        vid_ok = vres.ok
+                        vid_frames = vres.frames
+                        vid_ms = vres.elapsed_ms
+                    }
+
+                    let rb = std.bytes.Bytes.with_capacity(384)
+                    rb.push_str("{\"ok\":${if frame_ok && vid_ok && shader_err.len() == 0 { "true" } else { "false" }}")
+                    rb.push_str(",\"ops\":${meta.op_count},\"width\":${meta.width},\"height\":${meta.height},\"fps\":${meta.fps},\"duration_s\":${meta.duration_s}")
+                    rb.push_str(",\"frame_backend\":"); m_jstr(mut rb, frame_lbl)
+                    rb.push_str(",\"frame_ms\":${frame_ms},\"video_frames\":${vid_frames},\"video_ms\":${vid_ms}")
+                    if shader_err.len() > 0 { rb.push_str(",\"shader_error\":"); m_jstr(mut rb, shader_err) }
+                    rb.push_str("}")
+                    .Some(rpc_tool_text(id_raw, rb.into_str_lossy(), !(frame_ok && vid_ok && shader_err.len() == 0)))
+                },
+                _ => .Some(rpc_error(id_raw, -32601, "Unknown tool: ${name}")),
+            }
+        },
+        _ => .Some(rpc_error(id_raw, -32601, "Method not found: ${method}")),
+    }
+}
+
+pub fn run_mcp_stdio(mut srv: McpServer) needs { CamgPal, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let acc = std.bytes.Bytes.with_capacity(4096)
+    let tmp = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        tmp.clear()
+        let n = try { std.sys.Stdio.read_in(mut tmp)? } catch { _ => 0u64 }
+        if n == 0 { break }
+        acc.push_bytes(tmp.view_of())
+        // Process newline-delimited JSON-RPC messages
+        loop {
+            let view = acc.view_of()
+            let nl_pos: u64 = 0
+            let found = false
+            for i in 0..view.len() {
+                if view[i] == 10u8 { nl_pos = i; found = true; break }
+            }
+            if !found { break }
+            let line = try { std.text.from_utf8_slice(view[0..nl_pos])? } catch { _ => "" }
+            let rest = view[(nl_pos + 1)..view.len()].to_vec()
+            acc.clear()
+            acc.push_bytes(rest.view_of())
+            if handle_mcp_line(mut srv, line) is .Some(resp) {
+                let out = "${resp}\n"
+                try { std.sys.Stdio.write_out(out)? } catch { _ => return }
+            }
+        }
+    }
+}

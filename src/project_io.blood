@@ -1,0 +1,151 @@
+namespace bloodcamg
+
+// Human-Readable `.camg.json` Project Serialization & Deserialization (Pure Blood)
+// Enables instant Save/Open AND live hot-reload sync between AI MCP Agents and the GUI!
+
+priv fn push_jstr(mut b: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {})
+}
+
+pub fn encode_project_json(p: Project) -> str {
+    let b = std.bytes.Bytes.with_capacity(2048)
+    b.push_str("{\"title\":")
+    push_jstr(mut b, p.title)
+    b.push_str(",\"width\":"); b.push_u64(p.width.to_u64())
+    b.push_str(",\"height\":"); b.push_u64(p.height.to_u64())
+    b.push_str(",\"fps\":"); b.push_u64(p.fps.to_u64())
+    b.push_str(",\"duration_s\":${p.duration_s}")
+    b.push_str(",\"bg_style\":"); push_jstr(mut b, bg_name(p.bg_style))
+    b.push_str(",\"bg0\":"); push_jstr(mut b, color_to_hex(p.bg0))
+    b.push_str(",\"bg1\":"); push_jstr(mut b, color_to_hex(p.bg1))
+    b.push_str(",\"accent\":"); push_jstr(mut b, color_to_hex(p.accent))
+    b.push_str(",\"theme_idx\":"); b.push_u64(p.theme_idx.to_u64())
+    b.push_str(",\"vignette\":${p.vignette}")
+    b.push_str(",\"next_id\":"); b.push_u64(p.next_id)
+    b.push_str(",\"layers\":[")
+    for i in 0..p.layers.len() {
+        if i > 0 { b.push_byte(44) }
+        let l = p.layers[i]
+        b.push_str("{\"id\":"); b.push_u64(l.id)
+        b.push_str(",\"name\":"); push_jstr(mut b, l.name)
+        b.push_str(",\"kind\":"); push_jstr(mut b, shape_name(l.kind))
+        b.push_str(",\"x\":${l.x},\"y\":${l.y},\"w\":${l.w},\"h\":${l.h}")
+        b.push_str(",\"rot_deg\":${l.rot_deg},\"opacity\":${l.opacity},\"glow\":${l.glow}")
+        b.push_str(",\"color\":"); push_jstr(mut b, color_to_hex(l.color))
+        b.push_str(",\"color2\":"); push_jstr(mut b, color_to_hex(l.color2))
+        b.push_str(",\"motion\":"); push_jstr(mut b, motion_name(l.motion))
+        b.push_str(",\"speed\":${l.speed},\"extra\":${l.extra}")
+        b.push_str(",\"text\":"); push_jstr(mut b, l.text)
+        b.push_str(",\"visible\":${if l.visible { "true" } else { "false" }}")
+        b.push_str(",\"start_s\":${l.start_s},\"end_s\":${l.end_s},\"fade_s\":${l.fade_s}")
+        b.push_str(",\"keyframes\":[")
+        for k in 0..l.keyframes.len() {
+            if k > 0 { b.push_byte(44) }
+            let kf = l.keyframes[k]
+            b.push_str("{\"time_s\":${kf.time_s},\"x\":${kf.x},\"y\":${kf.y},\"scale\":${kf.scale},\"rot_deg\":${kf.rot_deg},\"opacity\":${kf.opacity},\"color\":")
+            push_jstr(mut b, color_to_hex(kf.color))
+            b.push_str(",\"ease\":")
+            push_jstr(mut b, ease_name(kf.ease))
+            b.push_byte(125)
+        }
+        b.push_str("]}")
+    }
+    b.push_str("]}")
+    b.into_str_lossy()
+}
+
+priv fn j_str(n: std.json.DocNode, key: str, fb: str) -> str {
+    match n.get(key) { .Some(v) => v.as_str() ?? fb, .None => fb }
+}
+priv fn j_u64(n: std.json.DocNode, key: str, fb: u64) -> u64 {
+    match n.get(key) { .Some(v) => v.as_u64() ?? fb, .None => fb }
+}
+priv fn j_f64(n: std.json.DocNode, key: str, fb: f64) -> f64 {
+    match n.get(key) { .Some(v) => v.as_f64() ?? fb, .None => fb }
+}
+priv fn j_bool(n: std.json.DocNode, key: str, fb: bool) -> bool {
+    match n.get(key) { .Some(v) => v.as_bool() ?? fb, .None => fb }
+}
+
+pub fn decode_project_json(raw: str) -> Option<Project> {
+    let doc = try { std.json.Doc.parse(raw)? } catch { _ => return .None }
+    let root = doc.root()
+    let p = new_empty_project()
+    p.title = j_str(root, "title", "My Movie")
+    p.width = std.num.clamp(j_u64(root, "width", 960).to_i64(), 128, 3840).to_u32()
+    p.height = std.num.clamp(j_u64(root, "height", 540).to_i64(), 128, 2160).to_u32()
+    p.fps = std.num.clamp(j_u64(root, "fps", 30).to_i64(), 6, 120).to_u32()
+    p.duration_s = clamp_f64(j_f64(root, "duration_s", 4.0), 0.5, 60.0)
+    p.bg_style = parse_bg(j_str(root, "bg_style", "gradient"))
+    p.bg0 = parse_hex_color(j_str(root, "bg0", "#1a1234"), p.bg0)
+    p.bg1 = parse_hex_color(j_str(root, "bg1", "#4a1a56"), p.bg1)
+    p.accent = parse_hex_color(j_str(root, "accent", "#ff5698"), p.accent)
+    p.theme_idx = j_u64(root, "theme_idx", 0).to_u32() % 8
+    p.vignette = clamp_f64(j_f64(root, "vignette", 0.28), 0.0, 1.0)
+    p.next_id = std.num.max(j_u64(root, "next_id", 1), 1)
+
+    if root.get("layers") is .Some(arr) {
+        let n = arr.len()
+        for i in 0..n {
+            if arr.at(i) is .Some(ln) {
+                let id = j_u64(ln, "id", p.next_id)
+                let kind = parse_shape(j_str(ln, "kind", "circle"))
+                let col = parse_hex_color(j_str(ln, "color", "#ff4d82"), rgb(255, 77, 130))
+                let l = make_default_layer(id, kind, j_f64(ln, "x", 0.5), j_f64(ln, "y", 0.5), col)
+                l.name = j_str(ln, "name", l.name)
+                l.w = clamp_f64(j_f64(ln, "w", l.w), 0.0005, 2.0)
+                l.h = clamp_f64(j_f64(ln, "h", l.h), 0.0005, 2.0)
+                l.rot_deg = j_f64(ln, "rot_deg", 0.0)
+                l.opacity = clamp01(j_f64(ln, "opacity", 1.0))
+                l.glow = clamp_f64(j_f64(ln, "glow", 0.45), 0.0, 2.5)
+                l.color2 = parse_hex_color(j_str(ln, "color2", color_to_hex(l.color2)), l.color2)
+                l.motion = parse_motion(j_str(ln, "motion", "float"))
+                l.speed = clamp_f64(j_f64(ln, "speed", 1.0), 0.1, 5.0)
+                l.extra = j_f64(ln, "extra", l.extra)
+                l.text = j_str(ln, "text", l.text)
+                l.visible = j_bool(ln, "visible", true)
+                l.start_s = j_f64(ln, "start_s", 0.0)
+                l.end_s = j_f64(ln, "end_s", 999.0)
+                l.fade_s = j_f64(ln, "fade_s", 0.0)
+                if ln.get("keyframes") is .Some(karr) {
+                    let kn = karr.len()
+                    for ki in 0..kn {
+                        if karr.at(ki) is .Some(knode) {
+                            l.keyframes.push(Keyframe {
+                                time_s: j_f64(knode, "time_s", 0.0),
+                                x: j_f64(knode, "x", l.x),
+                                y: j_f64(knode, "y", l.y),
+                                scale: clamp_f64(j_f64(knode, "scale", 1.0), 0.1, 5.0),
+                                rot_deg: j_f64(knode, "rot_deg", 0.0),
+                                opacity: clamp01(j_f64(knode, "opacity", 1.0)),
+                                color: parse_hex_color(j_str(knode, "color", color_to_hex(l.color)), l.color),
+                                ease: parse_ease(j_str(knode, "ease", "smooth")),
+                            })
+                        }
+                    }
+                }
+                let _ = add_layer(mut p, move l)
+            }
+        }
+    }
+    .Some(p)
+}
+
+pub fn save_project_file(p: Project, path: str) -> bool needs { std.sys.Fs } {
+    let txt = encode_project_json(p)
+    try {
+        let dir = std.path.parent(path)?
+        if dir.len() > 0 { std.sys.Fs.make_dir_all(dir)? }
+    } catch { _ => () }
+    try {
+        std.sys.write_text(path, txt)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+pub fn load_project_file(path: str) -> Option<Project> needs { std.sys.Fs } {
+    let txt = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+    decode_project_json(txt)
+}

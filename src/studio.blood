@@ -1,0 +1,1321 @@
+namespace bloodcamg
+
+// Lossless Blood Studio — Effortless 2D Motion Graphics GUI
+// Fully DPI-aware & responsively scaled from 1280x720 up to 5K Ultrawide!
+// Sleek dark arterial-crimson theme, still so simple a 4-year-old masters it in seconds.
+
+// --- LOSSLESS BLOOD THEME PALETTE (Obsidian + Arterial Crimson + Ruby Glass) ---
+const COL_BG: u32         = 0x0a0305u32
+const COL_PANEL_TOP: u32  = 0x19060cu32
+const COL_PANEL_BOT: u32  = 0x0d0306u32
+const COL_CARD: u32       = 0x220911u32
+const COL_CARD_HI: u32    = 0x350e1bu32
+const COL_BORDER: u32     = 0x4b1222u32
+const COL_BORDER_HI: u32  = 0x9f1239u32
+const COL_WELL: u32       = 0x0f0408u32
+const COL_TEXT: u32       = 0xfff1f2u32
+const COL_MUTED: u32      = 0xc98a9au32
+const COL_BLOOD: u32      = 0xff1f4bu32
+const COL_CRIMSON: u32    = 0xe11d48u32
+const COL_RUBY: u32       = 0x9f1239u32
+const COL_CLOT: u32       = 0x5c0b22u32
+const COL_ROSE: u32       = 0xfb7185u32
+const COL_GOLD: u32       = 0xfbbf24u32
+const COL_GOLD_DIM: u32   = 0x3f230cu32
+const COL_GOLD_TXT: u32   = 0xfde68au32
+const COL_GREEN: u32      = 0x22c55eu32
+const COL_AMBER: u32      = 0xf59e0bu32
+const COL_NONE: u32       = 0xffffffffu32
+
+@derive(Copy)
+struct RectI {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+priv fn hit_rect(r: RectI, px: i32, py: i32) -> bool {
+    px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h
+}
+
+priv fn sc_i(v: i32, s: f64) -> i32 {
+    let out = (v.to_f64() * s + 0.5).to_i32()
+    if out < 1 && v > 0 { 1 } else { out }
+}
+
+// Unified responsive + DPI layout metrics computed from current window size
+@derive(Copy)
+struct Layout {
+    s: f64,
+    top_h: i32,
+    left_w: i32,
+    right_w: i32,
+    bot_h: i32,
+    pad: i32,
+    stage: RectI,
+    timeline: RectI,
+    // Left toybox
+    sticker_y: i32,
+    sticker_w: i32,
+    sticker_h: i32,
+    sticker_gx: i32,
+    sticker_gy: i32,
+    tmpl_title_y: i32,
+    tmpl_y: i32,
+    tmpl_h: i32,
+    tmpl_gap: i32,
+    // Right inspector
+    ix: i32,
+    iw: i32,
+    engine_y: i32,
+    // Top bar
+    btn_h: i32,
+    btn_y: i32,
+    // Bottom story bar
+    tl_head_y: i32,
+}
+
+priv fn compute_layout(w: i32, h: i32, dpi: u32, proj_w: u32, proj_h: u32) -> Layout {
+    let dpi_s = clamp_f64(dpi.to_f64() / 96.0, 1.0, 2.0)
+    let size_s = std.num.min(w.to_f64() / 1380.0, h.to_f64() / 840.0)
+    // Pick the larger of DPI scale and proportional window scale so ultrawide & 4K look lush and balanced!
+    let raw_s = if size_s > dpi_s { size_s } else { dpi_s }
+    let s = clamp_f64(raw_s, 0.85, 1.68)
+
+    let pad = sc_i(14, s)
+    let top_h = sc_i(60, s)
+    let left_w = std.num.min(sc_i(216, s), w / 5)
+    let right_w = std.num.min(sc_i(274, s), w / 4)
+    let bot_h = std.num.min(sc_i(164, s), h / 4)
+
+    let pill_band = sc_i(34, s)
+    let avail_w = std.num.max(w - left_w - right_w - pad * 2, 240)
+    let avail_h = std.num.max(h - top_h - bot_h - pill_band - pad, 160)
+    let asp = proj_w.to_f64() / (if proj_h > 0 { proj_h.to_f64() } else { 1.0 })
+    let sw = avail_w
+    let sh = (sw.to_f64() / asp).to_i32()
+    if sh > avail_h {
+        sh = avail_h
+        sw = (sh.to_f64() * asp).to_i32()
+    }
+    let sx = left_w + (w - left_w - right_w - sw) / 2
+    let sy = top_h + pill_band + (avail_h - sh) / 2
+
+    // Left toybox vertical packing — guaranteed to fit inside `h - top_h` with generous breathing room!
+    let left_avail_h = std.num.max(h - top_h - pad * 2, 320)
+    let st_y = top_h + sc_i(36, s)
+    let st_gx = sc_i(8, s)
+    let st_w = (left_w - pad * 2 - st_gx) / 2
+    let st_h = std.num.min(sc_i(56, s), (left_avail_h * 48) / 560)
+    let st_gy = sc_i(8, s)
+    let tmpl_title_y = st_y + 5 * (st_h + st_gy) + sc_i(12, s)
+    let tmpl_y = tmpl_title_y + sc_i(24, s)
+    let tmpl_rem = std.num.max(h - tmpl_y - pad, 120)
+    let tmpl_gap = sc_i(6, s)
+    let tmpl_h = std.num.clamp(((tmpl_rem - 5 * tmpl_gap) / 6).to_i64(), 24, sc_i(42, s).to_i64()).to_i32()
+
+    let ix = w - right_w + pad
+    let iw = right_w - pad * 2
+    let engine_y = h - sc_i(96, s)
+
+    let btn_h = sc_i(36, s)
+    let btn_y = (top_h - btn_h) / 2
+
+    let by0 = h - bot_h
+    let tl_head_y = by0 + sc_i(10, s)
+    let tl_top = tl_head_y + sc_i(34, s)
+    let tl_h = std.num.max(h - tl_top - sc_i(12, s), sc_i(70, s))
+
+    Layout {
+        s, top_h, left_w, right_w, bot_h, pad,
+        stage: RectI { x: sx, y: sy, w: sw, h: sh },
+        timeline: RectI { x: left_w + pad, y: tl_top, w: std.num.max(w - left_w - right_w - pad * 2, 240), h: tl_h },
+        sticker_y: st_y,
+        sticker_w: st_w,
+        sticker_h: st_h,
+        sticker_gx: st_gx,
+        sticker_gy: st_gy,
+        tmpl_title_y,
+        tmpl_y,
+        tmpl_h,
+        tmpl_gap,
+        ix, iw, engine_y,
+        btn_h, btn_y,
+        tl_head_y,
+    }
+}
+
+pub struct StudioState {
+    project: Project,
+    undo_stack: Vec<Project>,
+    redo_stack: Vec<Project>,
+    selected_id: u64,
+    playing: bool,
+    looping: bool,
+    play_time: f64,
+    play_speed: f64,
+    engine_mode: u32,
+    use_ram_cache: bool,
+    ram_budget_mb: u32,
+    magic_seed: u64,
+    win_w: i32,
+    win_h: i32,
+    dpi: u32,
+    stage_rect: RectI,
+    hover_x: i32,
+    hover_y: i32,
+    dragging_layer: bool,
+    rotating_layer: bool,
+    scrubbing: bool,
+    active_slider: i32,
+    editing_text: bool,
+    drag_off_x: f64,
+    drag_off_y: f64,
+    rot_start_x: i32,
+    rot_start_deg: f64,
+    toast_msg: str,
+    toast_until_ns: u64,
+    last_stats: RenderStats,
+    last_mtime_ms: u64,
+    sync_path: str,
+    frame_buf: Vec<u8>,
+    frame_buf_w: u32,
+    frame_buf_h: u32,
+    prerender_cursor: u32,
+}
+
+pub fn make_studio_state(move p: Project, sync_path: str, engine_mode: u32, ram_mb: u32) -> StudioState {
+    let sel: u64 = if p.layers.len() > 0 { p.layers[p.layers.len() - 1].id } else { 0 }
+    let w = p.width
+    let h = p.height
+    StudioState {
+        project: move p,
+        undo_stack: Vec.new<Project>(),
+        redo_stack: Vec.new<Project>(),
+        selected_id: sel,
+        playing: true,
+        looping: true,
+        play_time: 0.55,
+        play_speed: 1.0,
+        engine_mode,
+        use_ram_cache: true,
+        ram_budget_mb: ram_mb,
+        magic_seed: 1337u64,
+        win_w: 1440,
+        win_h: 860,
+        dpi: 96,
+        stage_rect: RectI { x: 230, y: 94, w: 920, h: 518 },
+        hover_x: -1,
+        hover_y: -1,
+        dragging_layer: false,
+        rotating_layer: false,
+        scrubbing: false,
+        active_slider: 0,
+        editing_text: false,
+        drag_off_x: 0.0,
+        drag_off_y: 0.0,
+        rot_start_x: 0,
+        rot_start_deg: 0.0,
+        toast_msg: "Lossless Blood ready — drop a sticker or hit MAGIC!",
+        toast_until_ns: 0,
+        last_stats: RenderStats {
+            backend: "INIT",
+            eval_ms: 0.0,
+            render_ms: 0.0,
+            total_ms: 0.0,
+            ram_used_mb: 0.0,
+            ram_budget_mb: ram_mb.to_f64(),
+            ram_slots: 0,
+            ram_hit_pct: 0.0,
+            ram_evicts: 0,
+            cpu_threads: 1,
+            gpu_name: "Detecting...",
+            gpu_vram_mb: 0,
+            frame_hash: 0,
+            cache_hit: false,
+        },
+        last_mtime_ms: 0,
+        sync_path: sync_path.clone(),
+        frame_buf: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0u8),
+        frame_buf_w: w,
+        frame_buf_h: h,
+        prerender_cursor: 0,
+    }
+}
+
+priv fn push_toast(mut s: StudioState, msg: str) needs { CamgPal } {
+    s.toast_msg = msg.clone()
+    s.toast_until_ns = CamgPal.camg_now_ns() + 3_200_000_000u64
+}
+
+priv fn push_undo(mut s: StudioState) {
+    if s.undo_stack.len() >= 32 {
+        try { let _ = s.undo_stack.remove(0)? } catch { _ => () }
+    }
+    s.undo_stack.push(clone_project(s.project))
+    s.redo_stack.clear()
+}
+
+priv fn do_undo(mut s: StudioState) needs { CamgPal } {
+    if s.undo_stack.len() == 0 {
+        push_toast(mut s, "Nothing to undo!")
+        return
+    }
+    s.redo_stack.push(clone_project(s.project))
+    try {
+        let prev = s.undo_stack.pop()?
+        s.project = prev
+        push_toast(mut s, "Undid last move!")
+    } catch { _ => () }
+}
+
+priv fn do_redo(mut s: StudioState) needs { CamgPal } {
+    if s.redo_stack.len() == 0 {
+        push_toast(mut s, "Nothing to redo!")
+        return
+    }
+    s.undo_stack.push(clone_project(s.project))
+    try {
+        let nxt = s.redo_stack.pop()?
+        s.project = nxt
+        push_toast(mut s, "Redid move!")
+    } catch { _ => () }
+}
+
+priv fn ensure_frame_buf(mut s: StudioState) {
+    let w = s.project.width
+    let h = s.project.height
+    if s.frame_buf_w != w || s.frame_buf_h != h {
+        s.frame_buf = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0u8)
+        s.frame_buf_w = w
+        s.frame_buf_h = h
+    }
+}
+
+priv fn ui_txt(x: i32, y: i32, w: i32, h: i32, text: str, px: i32, bold: bool, rgb_col: u32, align: i32) needs { CamgPal } {
+    let b: [u8] = text
+    CamgPal.camg_ui_text(x, y, w, h, b, b.len(), px, if bold { 1 } else { 0 }, rgb_col, align)
+}
+
+priv fn ui_btn(r: RectI, label: str, bg: u32, fg: u32, border: u32, px: i32, rad: i32, hx: i32, hy: i32) needs { CamgPal } {
+    let hov = hit_rect(r, hx, hy)
+    let fill = if hov && bg != COL_NONE {
+        let rr = std.num.min(((bg >> 16) & 255) + 28, 255)
+        let gg = std.num.min(((bg >> 8) & 255) + 12, 255)
+        let bb = std.num.min((bg & 255) + 16, 255)
+        (rr << 16) | (gg << 8) | bb
+    } else { bg }
+    CamgPal.camg_ui_round_rect(r.x, r.y, r.w, r.h, rad, fill, if hov && border != COL_NONE { COL_BLOOD } else { border })
+    ui_txt(r.x + 2, r.y, r.w - 4, r.h, label, px, true, fg, 1)
+}
+
+priv fn ui_slider(r: RectI, label: str, val: f64, lo: f64, hi: f64, col: u32, sc: f64) needs { CamgPal } {
+    let pct = clamp01((val - lo) / (hi - lo))
+    let f_lbl = sc_i(11, sc)
+    ui_txt(r.x, r.y - sc_i(16, sc), r.w, sc_i(16, sc), label, f_lbl, true, COL_MUTED, 0)
+    let tr_h = sc_i(8, sc)
+    let track_y = r.y + (r.h - tr_h) / 2
+    let kr = sc_i(8, sc)
+    CamgPal.camg_ui_round_rect(r.x, track_y, r.w, tr_h, tr_h / 2, COL_WELL, COL_BORDER)
+    let inner_w = std.num.max(r.w - kr * 2, 1)
+    let fill_w = std.num.max((inner_w.to_f64() * pct).to_i32() + kr, tr_h)
+    CamgPal.camg_ui_round_rect(r.x, track_y, fill_w, tr_h, tr_h / 2, col, COL_NONE)
+    let kx = r.x + kr + (inner_w.to_f64() * pct).to_i32()
+    CamgPal.camg_ui_circle(kx, r.y + r.h / 2, kr, COL_TEXT, col)
+}
+
+priv fn fmt_1dp(v: f64) -> str {
+    let x = (v * 10.0 + 0.5).to_i64()
+    let whole = x / 10
+    let frac = (x % 10).abs()
+    "${whole}.${frac}"
+}
+
+priv fn mcp_snippet_json() -> str {
+    "{\"mcpServers\":{\"lossless-blood\":{\"command\":\"bloodcamg.exe\",\"args\":[\"--mcp\"]}}}"
+}
+
+// Shared top-bar button layout (guarantees zero overlap at ANY width!)
+@derive(Copy)
+struct TopBarLayout {
+    magic: RectI,
+    play: RectI,
+    look: RectI,
+    undo: RectI,
+    redo: RectI,
+    save: RectI,
+    open: RectI,
+    mcp: RectI,
+    exp: RectI,
+    f_btn: i32,
+    f_big: i32,
+}
+
+priv fn compute_topbar(w: i32, lay: Layout) -> TopBarLayout {
+    let s = lay.s
+    let avail = std.num.max(w - lay.left_w - lay.pad * 2, 480)
+    // Desired widths sum: 96+88+118+64+64 + gap*8 + 64+64+68+104 = 730 + gap*8 + mid_spacer
+    let base_sum = 730.0 + 8.0 * 7.0 + 16.0
+    let tk = clamp_f64(avail.to_f64() / (base_sum * s), 0.66, 1.0)
+    let ts = s * tk
+    let gap = sc_i(7, ts)
+    let h = lay.btn_h
+    let y = lay.btn_y
+
+    let w_magic = sc_i(96, ts)
+    let w_play  = sc_i(88, ts)
+    let w_look  = sc_i(118, ts)
+    let w_undo  = sc_i(64, ts)
+    let w_redo  = sc_i(64, ts)
+    let w_save  = sc_i(64, ts)
+    let w_open  = sc_i(64, ts)
+    let w_mcp   = sc_i(68, ts)
+    let w_exp   = sc_i(104, ts)
+
+    let lx = lay.left_w + lay.pad
+    let magic = RectI { x: lx, y, w: w_magic, h }; lx = lx + w_magic + gap
+    let play  = RectI { x: lx, y, w: w_play,  h }; lx = lx + w_play  + gap
+    let look  = RectI { x: lx, y, w: w_look,  h }; lx = lx + w_look  + gap
+    let undo  = RectI { x: lx, y, w: w_undo,  h }; lx = lx + w_undo  + gap
+    let redo  = RectI { x: lx, y, w: w_redo,  h }
+
+    let rx = w - lay.pad
+    rx = rx - w_exp;  let exp  = RectI { x: rx, y, w: w_exp,  h }; rx = rx - gap
+    rx = rx - w_mcp;  let mcp  = RectI { x: rx, y, w: w_mcp,  h }; rx = rx - gap
+    rx = rx - w_open; let open = RectI { x: rx, y, w: w_open, h }; rx = rx - gap
+    rx = rx - w_save; let save = RectI { x: rx, y, w: w_save, h }
+
+    TopBarLayout {
+        magic, play, look, undo, redo, save, open, mcp, exp,
+        f_btn: std.num.max(sc_i(12, ts), 10),
+        f_big: std.num.max(sc_i(13, ts), 11),
+    }
+}
+
+// Compute right-inspector vertical anchor slots (mathematically guaranteed never to overlap engine_y!)
+@derive(Copy)
+struct InspectorLayout {
+    has_text: bool,
+    text_rect: RectI,
+    motion_y: i32,
+    motion_w: i32,
+    motion_h: i32,
+    motion_gx: i32,
+    motion_gy: i32,
+    swatch_y: i32,
+    swatch_step_x: i32,
+    swatch_step_y: i32,
+    swatch_r: i32,
+    slider_y: i32,
+    slider_step: i32,
+    slider_h: i32,
+    actions_y: i32,
+    actions_h: i32,
+    pins_title_y: i32,
+    pins_y: i32,
+    pins_h: i32,
+    k: f64,
+}
+
+priv fn compute_inspector(lay: Layout, is_text: bool) -> InspectorLayout {
+    let s = lay.s
+    let ix = lay.ix
+    let iw = lay.iw
+    let top_y = lay.top_h + sc_i(10, s)
+    let title_h = sc_i(20, s)
+    let iy0 = top_y + title_h + sc_i(6, s)
+
+    // Strict hard floor above engine section
+    let hard_bottom = lay.engine_y - sc_i(16, s)
+    let total_avail = std.num.max(hard_bottom - iy0, 220)
+
+    // Full uncompacted unit budget (in base unscaled pixels, before multiplying by `k`)
+    // Text: 32+8=40 | Motion: 16+3*26+2*5+8=112 | Swatches: 16+2*28+8=80 | Sliders: 4*34+6=142 | Actions: 26+10=36 | Pins: 16+26=42
+    let base_need = if is_text { 452.0 } else { 412.0 }
+    let k = clamp_f64(total_avail.to_f64() / base_need, 0.56, 1.55)
+    let us = k
+
+    let iy = iy0
+    let tr_h = sc_i(30, us)
+    let tr = RectI { x: ix, y: iy, w: iw, h: tr_h }
+    if is_text {
+        iy = iy + tr_h + sc_i(8, us)
+    }
+
+    let motion_gx = sc_i(5, us)
+    let motion_gy = sc_i(5, us)
+    let motion_w = (iw - motion_gx * 2) / 3
+    let motion_h = sc_i(26, us)
+    let motion_y = iy + sc_i(16, us)
+    iy = motion_y + 3 * motion_h + 2 * motion_gy + sc_i(8, us)
+
+    let swatch_y = iy + sc_i(16, us)
+    let swatch_step_x = iw / 6
+    let swatch_step_y = sc_i(28, us)
+    let swatch_r = std.num.clamp(sc_i(10, us).to_i64(), 7, 16).to_i32()
+    iy = swatch_y + 2 * swatch_step_y + sc_i(8, us)
+
+    let slider_h = sc_i(15, us)
+    let slider_step = sc_i(34, us)
+    let slider_y = iy + sc_i(13, us)
+    iy = slider_y + 3 * slider_step + slider_h + sc_i(12, us)
+
+    let actions_h = sc_i(26, us)
+    let actions_y = iy
+    iy = actions_y + actions_h + sc_i(10, us)
+
+    let pins_title_y = iy
+    let pins_h = sc_i(26, us)
+    let pins_y = pins_title_y + std.num.max(sc_i(16, us), sc_i(16, s))
+
+    InspectorLayout {
+        has_text: is_text,
+        text_rect: tr,
+        motion_y, motion_w, motion_h, motion_gx, motion_gy,
+        swatch_y, swatch_step_x, swatch_step_y, swatch_r,
+        slider_y, slider_step, slider_h,
+        actions_y, actions_h,
+        pins_title_y, pins_y, pins_h,
+        k: us,
+    }
+}
+
+// Shared Story Bar header layout (guarantees all 6 background pills always fit!)
+@derive(Copy)
+struct StoryHeadLayout {
+    time_x: i32,
+    time_w: i32,
+    loop_rect: RectI,
+    bg_x: i32,
+    bg_w: i32,
+    bg_gap: i32,
+    h: i32,
+    y: i32,
+    f_px: i32,
+}
+
+priv fn compute_story_head(lay: Layout) -> StoryHeadLayout {
+    let s = lay.s
+    let tx = lay.timeline.x
+    let tw = lay.timeline.w
+    let y = lay.tl_head_y
+    let h = sc_i(26, s)
+    let time_w = std.num.min(sc_i(144, s), (tw * 24) / 100)
+    let loop_x = tx + time_w + sc_i(6, s)
+    let loop_w = std.num.min(sc_i(70, s), (tw * 12) / 100)
+    let bg_x = loop_x + loop_w + sc_i(12, s)
+    let bg_gap = sc_i(5, s)
+    let bg_avail = std.num.max(tx + tw - bg_x, 120)
+    let bg_w = std.num.clamp(((bg_avail - bg_gap * 6) / 7).to_i64(), 36, sc_i(70, s).to_i64()).to_i32()
+    StoryHeadLayout {
+        time_x: tx,
+        time_w,
+        loop_rect: RectI { x: loop_x, y, w: loop_w, h },
+        bg_x, bg_w, bg_gap, h, y,
+        f_px: std.num.max(sc_i(11, s), 10),
+    }
+}
+
+// --- DRAW TOP BAR BUTTONS (Shared positions!) ---
+priv fn draw_studio_impl(mut s: StudioState) needs { CamgPal, std.tasks.Tasks } {
+    ensure_frame_buf(mut s)
+    let lay = compute_layout(s.win_w, s.win_h, s.dpi, s.project.width, s.project.height)
+    let sc = lay.s
+    s.stage_rect = lay.stage
+
+    let stats = render_frame_hybrid(s.project, s.play_time, s.engine_mode, s.use_ram_cache, mut s.frame_buf)
+    s.last_stats = stats
+
+    // Deep obsidian-blood background
+    CamgPal.camg_ui_begin(s.win_w.to_u32(), s.win_h.to_u32(), COL_BG)
+
+    // --- TOP BAR (Crimson glass + pulsing arterial underline!) ---
+    CamgPal.camg_ui_fill_grad_v(0, 0, s.win_w, lay.top_h, 0x240710u32, 0x110408u32)
+    CamgPal.camg_ui_line(0, lay.top_h - 2, s.win_w, lay.top_h - 2, 2, COL_RUBY)
+    // Subtle glowing arterial pulse segment traveling along the top border!
+    let pulse_x = (((s.play_time * 0.45) - (s.play_time * 0.45).floor()) * s.win_w.to_f64()).to_i32()
+    let pulse_w = sc_i(240, sc)
+    CamgPal.camg_ui_line(pulse_x - pulse_w / 2, lay.top_h - 2, pulse_x + pulse_w / 2, lay.top_h - 2, 2, COL_BLOOD)
+
+    // Logo Badge
+    let logo_sz = sc_i(38, sc)
+    let logo_y = (lay.top_h - logo_sz) / 2
+    CamgPal.camg_ui_round_rect(lay.pad, logo_y, logo_sz, logo_sz, sc_i(11, sc), COL_BLOOD, 0xff8099u32)
+    ui_txt(lay.pad, logo_y, logo_sz, logo_sz, "B", sc_i(21, sc), true, COL_TEXT, 1)
+    let tx_l = lay.pad + logo_sz + sc_i(10, sc)
+    ui_txt(tx_l, logo_y - sc_i(1, sc), lay.left_w - logo_sz, sc_i(22, sc), "Lossless Blood", sc_i(17, sc), true, COL_TEXT, 0)
+    ui_txt(tx_l, logo_y + sc_i(20, sc), lay.left_w - logo_sz, sc_i(16, sc), "Motion Studio", sc_i(11, sc), false, COL_ROSE, 0)
+
+    let rad = sc_i(9, sc)
+    let tb = compute_topbar(s.win_w, lay)
+    ui_btn(tb.magic, "MAGIC!", COL_RUBY, COL_TEXT, COL_BLOOD, tb.f_big, rad, s.hover_x, s.hover_y)
+    let play_lbl = if s.playing { "PAUSE" } else { "PLAY" }
+    let play_col = if s.playing { COL_AMBER } else { COL_GREEN }
+    ui_btn(tb.play, play_lbl, play_col, 0x0b0507u32, COL_NONE, tb.f_big, rad, s.hover_x, s.hover_y)
+    let th_name = get_theme(s.project.theme_idx).name
+    ui_btn(tb.look, "Look: ${th_name}", COL_CARD, COL_TEXT, COL_BORDER, tb.f_btn, rad, s.hover_x, s.hover_y)
+    ui_btn(tb.undo, "Undo", COL_CARD, COL_TEXT, COL_BORDER, tb.f_btn, rad, s.hover_x, s.hover_y)
+    ui_btn(tb.redo, "Redo", COL_CARD, COL_TEXT, COL_BORDER, tb.f_btn, rad, s.hover_x, s.hover_y)
+    ui_btn(tb.save, "Save", COL_CARD, COL_TEXT, COL_BORDER, tb.f_btn, rad, s.hover_x, s.hover_y)
+    ui_btn(tb.open, "Open", COL_CARD, COL_TEXT, COL_BORDER, tb.f_btn, rad, s.hover_x, s.hover_y)
+    ui_btn(tb.mcp, "MCP", COL_CLOT, 0xffccd5u32, COL_CRIMSON, tb.f_btn, rad, s.hover_x, s.hover_y)
+    ui_btn(tb.exp, "EXPORT", COL_BLOOD, COL_TEXT, 0xff8099u32, tb.f_big, rad, s.hover_x, s.hover_y)
+
+    // --- LEFT STICKER TOYBOX ---
+    CamgPal.camg_ui_fill_grad_v(0, lay.top_h, lay.left_w, s.win_h - lay.top_h, COL_PANEL_TOP, COL_PANEL_BOT)
+    CamgPal.camg_ui_line(lay.left_w - 1, lay.top_h, lay.left_w - 1, s.win_h, 1, COL_BORDER)
+    ui_txt(lay.pad, lay.top_h + sc_i(12, sc), lay.left_w - lay.pad * 2, sc_i(20, sc), "ADD A STICKER", sc_i(11, sc), true, COL_ROSE, 0)
+
+    let sticker_cols = [
+        0xff1f4bu32, 0xfb7185u32, 0xfbbf24u32, 0xf43f5eu32, 0xfda4afu32,
+        0x34d399u32, 0xc084fcu32, 0xfff1f2u32, 0xff5e3au32, 0x38bdf8u32,
+    ]
+    let sticker_sym = ["●", "■", "★", "♥", "◎", "▲", "◆", "Aa", "✦", "∿"]
+    for i in 0..10u64 {
+        let col_i = (i % 2).to_i32()
+        let row_i = (i / 2).to_i32()
+        let rx0 = lay.pad + col_i * (lay.sticker_w + lay.sticker_gx)
+        let ry0 = lay.sticker_y + row_i * (lay.sticker_h + lay.sticker_gy)
+        let r = RectI { x: rx0, y: ry0, w: lay.sticker_w, h: lay.sticker_h }
+        let hov = hit_rect(r, s.hover_x, s.hover_y)
+        CamgPal.camg_ui_round_rect(r.x, r.y, r.w, r.h, sc_i(11, sc), if hov { COL_CARD_HI } else { COL_CARD }, if hov { COL_BLOOD } else { COL_BORDER })
+        ui_txt(r.x, r.y + sc_i(2, sc), r.w, (r.h * 56) / 100, sticker_sym[i], sc_i(20, sc), true, sticker_cols[i], 1)
+        ui_txt(r.x, r.y + (r.h * 54) / 100, r.w, (r.h * 38) / 100, shape_label(i.to_u32()), sc_i(11, sc), true, COL_TEXT, 1)
+    }
+
+    ui_txt(lay.pad, lay.tmpl_title_y, lay.left_w - lay.pad * 2, sc_i(18, sc), "BLOOD MOVIES", sc_i(11, sc), true, COL_ROSE, 0)
+    for i in 0..6u32 {
+        let ry0 = lay.tmpl_y + i.to_i32() * (lay.tmpl_h + lay.tmpl_gap)
+        let r = RectI { x: lay.pad, y: ry0, w: lay.left_w - lay.pad * 2, h: lay.tmpl_h }
+        ui_btn(r, template_label(i), if i == 0 { COL_CLOT } else { COL_CARD }, COL_TEXT, if i == 0 { COL_CRIMSON } else { COL_BORDER }, sc_i(12, sc), sc_i(8, sc), s.hover_x, s.hover_y)
+    }
+
+    // --- CENTER STAGE + LIVE GPU/CPU/RAM PILL ---
+    let pill_h = sc_i(24, sc)
+    let pill_y = lay.top_h + (sc_i(34, sc) - pill_h) / 2
+    let badge_col = if s.last_stats.backend == "RAM" { COL_GOLD } else if s.last_stats.backend == "GPU" { COL_GREEN } else { COL_AMBER }
+    let short_gpu = if s.last_stats.gpu_name.len() > 28 { s.last_stats.gpu_name[0..28].clone() } else { s.last_stats.gpu_name.clone() }
+    let pill_txt = "${s.last_stats.backend}  |  ${short_gpu}  |  ${fmt_1dp(s.last_stats.total_ms)} ms  |  ${s.last_stats.cpu_threads}T CPU  |  RAM ${fmt_1dp(s.last_stats.ram_used_mb)}/${s.last_stats.ram_budget_mb.to_i64()} MB (${s.last_stats.ram_hit_pct.to_i64()}% hit)"
+    let pw = std.num.min(lay.stage.w, sc_i(740, sc))
+    let px = lay.stage.x + (lay.stage.w - pw) / 2
+    CamgPal.camg_ui_round_rect(px, pill_y, pw, pill_h, pill_h / 2, COL_WELL, COL_BORDER)
+    CamgPal.camg_ui_circle(px + sc_i(13, sc), pill_y + pill_h / 2, sc_i(5, sc), badge_col, COL_NONE)
+    ui_txt(px + sc_i(24, sc), pill_y, pw - sc_i(34, sc), pill_h, pill_txt, sc_i(11, sc), true, COL_TEXT, 1)
+
+    // Glowing crimson bezel around the live stage!
+    CamgPal.camg_ui_round_rect_thick(lay.stage.x - 4, lay.stage.y - 4, lay.stage.w + 8, lay.stage.h + 8, sc_i(10, sc), 2, 0x050203u32, COL_RUBY)
+    CamgPal.camg_ui_blit_bgra(
+        s.frame_buf, s.project.width, s.project.height,
+        lay.stage.x, lay.stage.y, lay.stage.w, lay.stage.h
+    )
+
+    // Selection glowing ruby ring + corner handles on stage!
+    if find_layer_index(s.project, s.selected_id) is .Some(sel_ix) {
+        let el = eval_layer_at(s.project.layers[sel_ix], s.play_time)
+        let cx = lay.stage.x + (el.x * lay.stage.w.to_f64()).to_i32()
+        let cy = lay.stage.y + (el.y * lay.stage.h.to_f64()).to_i32()
+        let bw = std.num.max((el.w * 2.0 * lay.stage.h.to_f64()).to_i32(), sc_i(40, sc))
+        let bh = std.num.max((el.h * 2.0 * lay.stage.h.to_f64()).to_i32(), sc_i(32, sc))
+        let x0 = cx - bw / 2
+        let y0 = cy - bh / 2
+        CamgPal.camg_ui_rect_outline(x0, y0, bw, bh, 2, COL_BLOOD)
+        let hr = sc_i(5, sc)
+        CamgPal.camg_ui_circle(x0, y0, hr, COL_TEXT, COL_BLOOD)
+        CamgPal.camg_ui_circle(x0 + bw, y0, hr, COL_TEXT, COL_BLOOD)
+        CamgPal.camg_ui_circle(x0, y0 + bh, hr, COL_TEXT, COL_BLOOD)
+        CamgPal.camg_ui_circle(x0 + bw, y0 + bh, hr, COL_TEXT, COL_BLOOD)
+        let tag_w = sc_i(104, sc)
+        let tag_h = sc_i(20, sc)
+        CamgPal.camg_ui_round_rect(x0, y0 - tag_h - 4, tag_w, tag_h, sc_i(6, sc), COL_BLOOD, COL_NONE)
+        ui_txt(x0 + 4, y0 - tag_h - 4, tag_w - 8, tag_h, s.project.layers[sel_ix].name, sc_i(11, sc), true, COL_TEXT, 1)
+    }
+
+    // --- RIGHT EASY INSPECTOR ---
+    let rx0 = s.win_w - lay.right_w
+    CamgPal.camg_ui_fill_grad_v(rx0, lay.top_h, lay.right_w, s.win_h - lay.top_h, COL_PANEL_TOP, COL_PANEL_BOT)
+    CamgPal.camg_ui_line(rx0, lay.top_h, rx0, s.win_h, 1, COL_BORDER)
+
+    let ix = lay.ix
+    let iw = lay.iw
+
+    if find_layer_index(s.project, s.selected_id) is .Some(six) {
+        let sel = s.project.layers[six]
+        let ins = compute_inspector(lay, sel.kind == SHAPE_TEXT)
+        ui_txt(ix, lay.top_h + sc_i(12, sc), iw, sc_i(22, sc), "EDIT: ${sel.name}", sc_i(13, sc), true, COL_TEXT, 0)
+
+        if ins.has_text {
+            let tr = ins.text_rect
+            let border = if s.editing_text { COL_BLOOD } else { COL_BORDER_HI }
+            CamgPal.camg_ui_round_rect(tr.x, tr.y, tr.w, tr.h, sc_i(7, sc), COL_WELL, border)
+            let disp = if s.editing_text { "${sel.text}|" } else { sel.text.clone() }
+            ui_txt(tr.x + sc_i(10, sc), tr.y, tr.w - sc_i(20, sc), tr.h, disp, sc_i(13, sc), true, COL_TEXT, 0)
+        }
+
+        ui_txt(ix, ins.motion_y - sc_i(18, sc), iw, sc_i(16, sc), "HOW IT MOVES", sc_i(11, sc), true, COL_ROSE, 0)
+        for m in 0..9u32 {
+            let mc = (m % 3).to_i32()
+            let mr = (m / 3).to_i32()
+            let br = RectI { x: ix + mc * (ins.motion_w + ins.motion_gx), y: ins.motion_y + mr * (ins.motion_h + ins.motion_gy), w: ins.motion_w, h: ins.motion_h }
+            let active = sel.motion == m
+            ui_btn(br, motion_label(m), if active { COL_CRIMSON } else { COL_CARD }, COL_TEXT, if active { COL_BLOOD } else { COL_BORDER }, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+        }
+
+        ui_txt(ix, ins.swatch_y - sc_i(18, sc), iw, sc_i(16, sc), "COLOR", sc_i(11, sc), true, COL_ROSE, 0)
+        let sw = candy_swatches()
+        for ci in 0..12u64 {
+            let cc = (ci % 6).to_i32()
+            let cr = (ci / 6).to_i32()
+            let cx = ix + ins.swatch_step_x / 2 + cc * ins.swatch_step_x
+            let cy = ins.swatch_y + ins.swatch_r + cr * ins.swatch_step_y
+            let cu = color_to_u32(sw[ci])
+            let match_c = color_to_u32(sel.color) == cu
+            CamgPal.camg_ui_circle(cx, cy, if match_c { ins.swatch_r + 2 } else { ins.swatch_r }, cu, if match_c { COL_TEXT } else { COL_BORDER })
+        }
+
+        let is_k = ins.k
+        ui_slider(RectI { x: ix, y: ins.slider_y, w: iw, h: ins.slider_h }, "SIZE", sel.h, 0.04, 0.42, COL_BLOOD, is_k)
+        ui_slider(RectI { x: ix, y: ins.slider_y + ins.slider_step, w: iw, h: ins.slider_h }, "GLOW", sel.glow, 0.0, 1.5, COL_ROSE, is_k)
+        ui_slider(RectI { x: ix, y: ins.slider_y + ins.slider_step * 2, w: iw, h: ins.slider_h }, "SPEED", sel.speed, 0.2, 3.0, COL_GREEN, is_k)
+        ui_slider(RectI { x: ix, y: ins.slider_y + ins.slider_step * 3, w: iw, h: ins.slider_h }, "OPACITY", sel.opacity, 0.1, 1.0, COL_GOLD, is_k)
+
+        let ag = sc_i(5, sc)
+        let aw = (iw - ag * 3) / 4
+        ui_btn(RectI { x: ix, y: ins.actions_y, w: aw, h: ins.actions_h }, "Up", COL_CARD, COL_TEXT, COL_BORDER, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+        ui_btn(RectI { x: ix + aw + ag, y: ins.actions_y, w: aw, h: ins.actions_h }, "Down", COL_CARD, COL_TEXT, COL_BORDER, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+        ui_btn(RectI { x: ix + (aw + ag) * 2, y: ins.actions_y, w: aw, h: ins.actions_h }, "Copy", COL_CARD, COL_TEXT, COL_BORDER, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+        ui_btn(RectI { x: ix + (aw + ag) * 3, y: ins.actions_y, w: aw, h: ins.actions_h }, "Del", COL_RUBY, COL_TEXT, COL_BLOOD, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+
+        let f_ins = std.num.max(sc_i(10, ins.k), 9)
+        ui_txt(ix, ins.pins_title_y, iw, sc_i(15, ins.k), "GOLDEN PINS (${sel.keyframes.len()})", f_ins, true, COL_GOLD, 0)
+        let pg = sc_i(6, sc)
+        let pw3 = (iw - pg * 2) / 3
+        ui_btn(RectI { x: ix, y: ins.pins_y, w: pw3, h: ins.pins_h }, "Pin 0s", COL_GOLD_DIM, COL_GOLD_TXT, COL_GOLD, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+        ui_btn(RectI { x: ix + pw3 + pg, y: ins.pins_y, w: pw3, h: ins.pins_h }, "Pin Now", COL_GOLD_DIM, COL_GOLD_TXT, COL_GOLD, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+        ui_btn(RectI { x: ix + (pw3 + pg) * 2, y: ins.pins_y, w: pw3, h: ins.pins_h }, "Clear", COL_CARD, COL_MUTED, COL_BORDER, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+    } else {
+        ui_txt(ix, lay.top_h + sc_i(60, sc), iw, sc_i(26, sc), "Click any sticker", sc_i(16, sc), true, COL_TEXT, 1)
+        ui_txt(ix, lay.top_h + sc_i(90, sc), iw, sc_i(22, sc), "to change its color,", sc_i(12, sc), false, COL_MUTED, 1)
+        ui_txt(ix, lay.top_h + sc_i(112, sc), iw, sc_i(22, sc), "size, glow, or move!", sc_i(12, sc), false, COL_MUTED, 1)
+    }
+
+    // Engine Mode Toggle pinned cleanly at bottom-right
+    let ey = lay.engine_y
+    CamgPal.camg_ui_line(ix, ey - sc_i(10, sc), ix + iw, ey - sc_i(10, sc), 1, COL_BORDER)
+    ui_txt(ix, ey - sc_i(4, sc), iw, sc_i(16, sc), "ENGINE (GPU + CPU + RAM)", sc_i(10, sc), true, COL_ROSE, 0)
+    let eg = sc_i(6, sc)
+    let ew = (iw - eg * 3) / 4
+    let eh = sc_i(28, sc)
+    for em in 0..4u32 {
+        let br = RectI { x: ix + em.to_i32() * (ew + eg), y: ey + sc_i(16, sc), w: ew, h: eh }
+        let active = s.engine_mode == em
+        ui_btn(br, engine_label(em), if active { COL_CRIMSON } else { COL_CARD }, COL_TEXT, if active { COL_BLOOD } else { COL_BORDER }, sc_i(11, sc), sc_i(7, sc), s.hover_x, s.hover_y)
+    }
+    ui_btn(RectI { x: ix, y: ey + sc_i(52, sc), w: iw, h: sc_i(30, sc) }, "PRE-RENDER TO RAM CACHE", COL_CLOT, COL_TEXT, COL_CRIMSON, sc_i(11, sc), sc_i(8, sc), s.hover_x, s.hover_y)
+
+    // --- BOTTOM STORY BAR TIMELINE ---
+    let by0 = s.win_h - lay.bot_h
+    CamgPal.camg_ui_fill_grad_v(lay.left_w, by0, s.win_w - lay.left_w - lay.right_w, lay.bot_h, 0x16050au32, 0x0b0205u32)
+    CamgPal.camg_ui_line(lay.left_w, by0, s.win_w - lay.right_w, by0, 1, COL_BORDER_HI)
+
+    let sh = compute_story_head(lay)
+    ui_txt(sh.time_x, sh.y, sh.time_w, sh.h, "TIME ${fmt_1dp(s.play_time)}s / ${fmt_1dp(s.project.duration_s)}s", sh.f_px, true, COL_TEXT, 0)
+    ui_btn(sh.loop_rect, if s.looping { "Loop ON" } else { "Loop" }, if s.looping { COL_CLOT } else { COL_CARD }, if s.looping { 0xffccd5u32 } else { COL_MUTED }, if s.looping { COL_BLOOD } else { COL_BORDER }, sh.f_px, sc_i(7, sc), s.hover_x, s.hover_y)
+
+    for bi in 0..7u32 {
+        let br = RectI { x: sh.bg_x + bi.to_i32() * (sh.bg_w + sh.bg_gap), y: sh.y, w: sh.bg_w, h: sh.h }
+        let active = s.project.bg_style == bi
+        ui_btn(br, bg_label(bi), if active { COL_CRIMSON } else { COL_CARD }, COL_TEXT, if active { COL_BLOOD } else { COL_BORDER }, sh.f_px, sc_i(7, sc), s.hover_x, s.hover_y)
+    }
+
+    let tl = lay.timeline
+    CamgPal.camg_ui_round_rect(tl.x, tl.y, tl.w, tl.h, sc_i(9, sc), COL_WELL, COL_BORDER)
+
+    // Glowing Crimson RAM Cache Strip along the top edge of Story Bar!
+    let tf = total_frames(s.project)
+    let samples = std.num.min(tf, 72u32)
+    let strip_h = sc_i(6, sc)
+    for si in 0..samples {
+        let fi = (si * tf) / samples
+        let t_samp = fi.to_f64() / (if s.project.fps > 0 { s.project.fps.to_f64() } else { 30.0 })
+        let ef = evaluate_frame(s.project, t_samp)
+        if CamgPal.camg_ram_has_frame(fi, ef.frame_hash) != 0 {
+            let cx = tl.x + sc_i(6, sc) + (si.to_f64() * (tl.w - sc_i(12, sc)).to_f64() / samples.to_f64()).to_i32()
+            let cw = std.num.max((tl.w - sc_i(12, sc)) / samples.to_i32(), 4)
+            CamgPal.camg_ui_round_rect(cx, tl.y + sc_i(4, sc), cw - 1, strip_h, 2, COL_BLOOD, COL_NONE)
+        }
+    }
+
+    // Track rows scaled cleanly inside tl.h
+    let track_top = tl.y + sc_i(14, sc)
+    let row_gap = sc_i(4, sc)
+    let row_h = std.num.clamp(((tl.h - sc_i(20, sc) - row_gap * 3) / 4).to_i64(), 16, sc_i(26, sc).to_i64()).to_i32()
+    let max_rows = std.num.min(s.project.layers.len(), 4u64)
+    for ri in 0..max_rows {
+        let li = s.project.layers.len() - 1 - ri
+        let l = s.project.layers[li]
+        let ry = track_top + ri.to_i32() * (row_h + row_gap)
+        let is_sel = l.id == s.selected_id
+        let bar_col = color_to_u32(l.color)
+        let bx0 = tl.x + sc_i(8, sc) + (clamp01(l.start_s / s.project.duration_s) * (tl.w - sc_i(16, sc)).to_f64()).to_i32()
+        let bx1 = tl.x + sc_i(8, sc) + (clamp01(l.end_s / s.project.duration_s) * (tl.w - sc_i(16, sc)).to_f64()).to_i32()
+        let bw_clip = std.num.max(bx1 - bx0, sc_i(14, sc))
+        CamgPal.camg_ui_round_rect(tl.x + sc_i(8, sc), ry, tl.w - sc_i(16, sc), row_h, sc_i(6, sc), 0x15060bu32, COL_NONE)
+        CamgPal.camg_ui_round_rect(bx0, ry, bw_clip, row_h, sc_i(6, sc), if is_sel { COL_CARD_HI } else { 0x260912u32 }, if is_sel { COL_BLOOD } else { COL_BORDER })
+        CamgPal.camg_ui_round_rect(bx0 + sc_i(3, sc), ry + sc_i(3, sc), sc_i(7, sc), row_h - sc_i(6, sc), 3, bar_col, COL_NONE)
+        ui_txt(bx0 + sc_i(14, sc), ry, std.num.min(sc_i(220, sc), bw_clip - sc_i(18, sc)), row_h, "${l.name} • ${motion_label(l.motion)}", sc_i(11, sc), is_sel, COL_TEXT, 0)
+        // Golden keyframe diamond pins!
+        let kr = sc_i(5, sc)
+        for ki in 0..l.keyframes.len() {
+            let kf = l.keyframes[ki]
+            let kx = tl.x + sc_i(8, sc) + (clamp01(kf.time_s / s.project.duration_s) * (tl.w - sc_i(16, sc)).to_f64()).to_i32()
+            CamgPal.camg_ui_circle(kx, ry + row_h / 2, kr, COL_GOLD, 0xfffbebu32)
+        }
+    }
+
+    // Arterial playhead
+    let ph_x = tl.x + sc_i(8, sc) + (clamp01(s.play_time / s.project.duration_s) * (tl.w - sc_i(16, sc)).to_f64()).to_i32()
+    CamgPal.camg_ui_line(ph_x, tl.y + 2, ph_x, tl.y + tl.h - 2, std.num.max(sc_i(2, sc), 2), COL_BLOOD)
+    CamgPal.camg_ui_circle(ph_x, tl.y + sc_i(7, sc), sc_i(6, sc), COL_BLOOD, COL_TEXT)
+
+    // Toast banner
+    let now_ns = CamgPal.camg_now_ns()
+    if s.toast_msg.len() > 0 && (s.toast_until_ns == 0 || now_ns < s.toast_until_ns) {
+        let tw = std.num.min(sc_i(460, sc), lay.stage.w - 24)
+        let th = sc_i(30, sc)
+        let txx = lay.stage.x + (lay.stage.w - tw) / 2
+        let tyy = lay.stage.y + lay.stage.h - th - sc_i(12, sc)
+        CamgPal.camg_ui_round_rect(txx, tyy, tw, th, th / 2, 0x16050au32, COL_CRIMSON)
+        ui_txt(txx + 14, tyy, tw - 28, th, s.toast_msg, sc_i(12, sc), true, COL_TEXT, 1)
+    }
+
+    CamgPal.camg_ui_present()
+}
+
+pub fn draw_studio(mut s: StudioState) needs { CamgPal, std.tasks.Tasks } {
+    draw_studio_impl(mut s)
+}
+
+priv fn hit_test_stage_layer(s: StudioState, px: i32, py: i32) -> Option<u64> {
+    let st = s.stage_rect
+    if !hit_rect(st, px, py) { return .None }
+    let u = (px - st.x).to_f64() / st.w.to_f64()
+    let v = (py - st.y).to_f64() / st.h.to_f64()
+    let asp = st.w.to_f64() / (if st.h > 0 { st.h.to_f64() } else { 1.0 })
+    let i = s.project.layers.len()
+    while i > 0 {
+        i = i - 1
+        let l = s.project.layers[i]
+        if !l.visible { continue }
+        let el = eval_layer_at(l, s.play_time)
+        let dx = (u - el.x) * asp
+        let dy = v - el.y
+        if dx.abs() <= (el.w + 0.04) && dy.abs() <= (el.h + 0.04) {
+            return .Some(l.id)
+        }
+    }
+    .None
+}
+
+priv fn pin_keyframe_at(mut s: StudioState, time_s: f64) needs { CamgPal } {
+    if find_layer_index(s.project, s.selected_id) is .Some(six) {
+        push_undo(mut s)
+        let l = s.project.layers[six]
+        let kf = Keyframe {
+            time_s: clamp_f64(time_s, 0.0, s.project.duration_s),
+            x: l.x, y: l.y, scale: 1.0, rot_deg: l.rot_deg, opacity: l.opacity, color: l.color, ease: EASE_BOUNCY,
+        }
+        let replaced = false
+        for i in 0..s.project.layers[six].keyframes.len() {
+            if (s.project.layers[six].keyframes[i].time_s - kf.time_s).abs() < 0.05 {
+                s.project.layers[six].keyframes[i] = Keyframe.clone_kf(kf)
+                replaced = true
+                break
+            }
+        }
+        if !replaced {
+            s.project.layers[six].keyframes.push(kf)
+            let klen = s.project.layers[six].keyframes.len()
+            for a in 0..klen {
+                for b in (a + 1)..klen {
+                    if s.project.layers[six].keyframes[b].time_s < s.project.layers[six].keyframes[a].time_s {
+                        let tmp = Keyframe.clone_kf(s.project.layers[six].keyframes[a])
+                        s.project.layers[six].keyframes[a] = Keyframe.clone_kf(s.project.layers[six].keyframes[b])
+                        s.project.layers[six].keyframes[b] = tmp
+                    }
+                }
+            }
+        }
+        push_toast(mut s, "Dropped golden pin at ${fmt_1dp(time_s)}s!")
+    }
+}
+
+priv fn handle_slider_drag(mut s: StudioState, px: i32) {
+    if s.active_slider == 0 { return }
+    let lay = compute_layout(s.win_w, s.win_h, s.dpi, s.project.width, s.project.height)
+    let kr = sc_i(8, lay.s)
+    let pct = clamp01((px - (lay.ix + kr)).to_f64() / std.num.max(lay.iw - kr * 2, 1).to_f64())
+    if find_layer_index(s.project, s.selected_id) is .Some(six) {
+        match s.active_slider {
+            1 => {
+                let nh = 0.04 + pct * 0.38
+                let ratio = if s.project.layers[six].h > 0.01 { nh / s.project.layers[six].h } else { 1.0 }
+                s.project.layers[six].h = nh
+                s.project.layers[six].w = clamp_f64(s.project.layers[six].w * ratio, 0.04, 0.90)
+            },
+            2 => { s.project.layers[six].glow = pct * 1.5 },
+            3 => { s.project.layers[six].speed = 0.2 + pct * 2.8 },
+            4 => { s.project.layers[six].opacity = 0.1 + pct * 0.9 },
+            _ => (),
+        }
+    }
+}
+
+priv fn handle_click_down(mut s: StudioState, px: i32, py: i32) needs { CamgPal, std.tasks.Tasks, std.sys.Fs } {
+    let lay = compute_layout(s.win_w, s.win_h, s.dpi, s.project.width, s.project.height)
+    let sc = lay.s
+    s.editing_text = false
+
+    // 1. Top bar
+    if py < lay.top_h {
+        let tb = compute_topbar(s.win_w, lay)
+        if hit_rect(tb.magic, px, py) {
+            push_undo(mut s)
+            s.magic_seed = s.magic_seed + 7919u64
+            s.project = build_magic_random(s.magic_seed, s.project.width, s.project.height)
+            s.selected_id = if s.project.layers.len() > 0 { s.project.layers[s.project.layers.len() - 1].id } else { 0 }
+            CamgPal.camg_ram_clear()
+            push_toast(mut s, "Fresh Blood Magic Movie generated!")
+            return
+        }
+        if hit_rect(tb.play, px, py) {
+            s.playing = !s.playing
+            return
+        }
+        if hit_rect(tb.look, px, py) {
+            push_undo(mut s)
+            apply_theme(mut s.project, s.project.theme_idx + 1)
+            push_toast(mut s, "Look: ${get_theme(s.project.theme_idx).name}!")
+            return
+        }
+        if hit_rect(tb.undo, px, py) { do_undo(mut s); return }
+        if hit_rect(tb.redo, px, py) { do_redo(mut s); return }
+        if hit_rect(tb.exp, px, py) {
+            let res = export_project_video(s.project, "output/lossless_blood_movie.mp4", "mp4", s.engine_mode)
+            push_toast(mut s, res.message)
+            if res.ok { open_os_path(res.output_path) }
+            return
+        }
+        if hit_rect(tb.mcp, px, py) {
+            copy_to_clipboard(mcp_snippet_json())
+            push_toast(mut s, "Copied Lossless Blood MCP config!")
+            return
+        }
+        if hit_rect(tb.open, px, py) {
+            if open_file_dialog("Lossless Blood Project (*.camg.json)|*.camg.json|All Files|*.*") is .Some(p) {
+                if load_project_file(p) is .Some(np) {
+                    push_undo(mut s)
+                    s.project = np
+                    s.selected_id = if s.project.layers.len() > 0 { s.project.layers[s.project.layers.len() - 1].id } else { 0 }
+                    push_toast(mut s, "Opened ${p}!")
+                }
+            }
+            return
+        }
+        if hit_rect(tb.save, px, py) {
+            if save_file_dialog("Lossless Blood Project (*.camg.json)|*.camg.json", "my_movie.camg.json") is .Some(p) {
+                if save_project_file(s.project, p) {
+                    push_toast(mut s, "Saved ${p}!")
+                }
+            }
+            return
+        }
+        return
+    }
+
+    // 2. Left Toybox
+    if px < lay.left_w {
+        for i in 0..10u64 {
+            let col_i = (i % 2).to_i32()
+            let row_i = (i / 2).to_i32()
+            let r = RectI { x: lay.pad + col_i * (lay.sticker_w + lay.sticker_gx), y: lay.sticker_y + row_i * (lay.sticker_h + lay.sticker_gy), w: lay.sticker_w, h: lay.sticker_h }
+            if hit_rect(r, px, py) {
+                push_undo(mut s)
+                let sw = candy_swatches()
+                let id = s.project.next_id
+                s.project.next_id = id + 1
+                let ox = 0.28 + ((id * 17) % 44).to_f64() / 100.0
+                let oy = 0.28 + ((id * 23) % 44).to_f64() / 100.0
+                let l = make_default_layer(id, i.to_u32(), ox, oy, sw[id % 10])
+                let _ = add_layer(mut s.project, move l)
+                s.selected_id = id
+                push_toast(mut s, "Added ${shape_label(i.to_u32())}! Drag it anywhere!")
+                return
+            }
+        }
+        let tnames = template_names()
+        for i in 0..6u32 {
+            let r = RectI { x: lay.pad, y: lay.tmpl_y + i.to_i32() * (lay.tmpl_h + lay.tmpl_gap), w: lay.left_w - lay.pad * 2, h: lay.tmpl_h }
+            if hit_rect(r, px, py) {
+                push_undo(mut s)
+                s.project = build_template(tnames[i.to_u64()], s.project.width, s.project.height)
+                s.selected_id = if s.project.layers.len() > 0 { s.project.layers[s.project.layers.len() - 1].id } else { 0 }
+                s.play_time = 0.0
+                CamgPal.camg_ram_clear()
+                push_toast(mut s, "Loaded ${template_label(i)}!")
+                return
+            }
+        }
+        return
+    }
+
+    // 3. Right Inspector
+    if px >= s.win_w - lay.right_w {
+        let ix = lay.ix
+        let iw = lay.iw
+        let ey = lay.engine_y
+        let eg = sc_i(6, sc)
+        let ew = (iw - eg * 3) / 4
+        let eh = sc_i(28, sc)
+        for em in 0..4u32 {
+            if hit_rect(RectI { x: ix + em.to_i32() * (ew + eg), y: ey + sc_i(16, sc), w: ew, h: eh }, px, py) {
+                s.engine_mode = em
+                push_toast(mut s, "Render engine: ${engine_label(em)}")
+                return
+            }
+        }
+        if hit_rect(RectI { x: ix, y: ey + sc_i(52, sc), w: iw, h: sc_i(30, sc) }, px, py) {
+            let tf = total_frames(s.project)
+            let added = prerender_range_to_ram(s.project, 0, std.num.min(tf, 60u32), s.engine_mode)
+            push_toast(mut s, "Cached ${added} frames in RAM for instant playback!")
+            return
+        }
+
+        if find_layer_index(s.project, s.selected_id) is .Some(six) {
+            let ins = compute_inspector(lay, s.project.layers[six].kind == SHAPE_TEXT)
+            if ins.has_text && hit_rect(ins.text_rect, px, py) {
+                s.editing_text = true
+                push_toast(mut s, "Type your new text! Press Enter when done.")
+                return
+            }
+            for m in 0..9u32 {
+                let mc = (m % 3).to_i32()
+                let mr = (m / 3).to_i32()
+                let br = RectI { x: ix + mc * (ins.motion_w + ins.motion_gx), y: ins.motion_y + mr * (ins.motion_h + ins.motion_gy), w: ins.motion_w, h: ins.motion_h }
+                if hit_rect(br, px, py) {
+                    push_undo(mut s)
+                    s.project.layers[six].motion = m
+                    push_toast(mut s, "Move: ${motion_label(m)}!")
+                    return
+                }
+            }
+            let sw = candy_swatches()
+            let hit_r = ins.swatch_r + 4
+            for ci in 0..12u64 {
+                let cc = (ci % 6).to_i32()
+                let cr = (ci / 6).to_i32()
+                let cx = ix + ins.swatch_step_x / 2 + cc * ins.swatch_step_x
+                let cy = ins.swatch_y + ins.swatch_r + cr * ins.swatch_step_y
+                let dx = px - cx
+                let dy = py - cy
+                if dx * dx + dy * dy <= hit_r * hit_r {
+                    push_undo(mut s)
+                    s.project.layers[six].color = sw[ci]
+                    s.project.layers[six].color2 = color_lerp(sw[ci], rgb(255, 228, 232), 0.35)
+                    return
+                }
+            }
+            for si in 0..4i32 {
+                let sy = ins.slider_y + si * ins.slider_step
+                if hit_rect(RectI { x: ix, y: sy - sc_i(14, sc), w: iw, h: ins.slider_h + sc_i(18, sc) }, px, py) {
+                    push_undo(mut s)
+                    s.active_slider = si + 1
+                    handle_slider_drag(mut s, px)
+                    return
+                }
+            }
+            let ag = sc_i(5, sc)
+            let aw = (iw - ag * 3) / 4
+            if hit_rect(RectI { x: ix, y: ins.actions_y, w: aw, h: ins.actions_h }, px, py) {
+                if six + 1 < s.project.layers.len() {
+                    push_undo(mut s)
+                    let a = clone_layer(s.project.layers[six])
+                    let b = clone_layer(s.project.layers[six + 1])
+                    s.project.layers[six] = b
+                    s.project.layers[six + 1] = a
+                }
+                return
+            }
+            if hit_rect(RectI { x: ix + aw + ag, y: ins.actions_y, w: aw, h: ins.actions_h }, px, py) {
+                if six > 0 {
+                    push_undo(mut s)
+                    let a = clone_layer(s.project.layers[six])
+                    let b = clone_layer(s.project.layers[six - 1])
+                    s.project.layers[six] = b
+                    s.project.layers[six - 1] = a
+                }
+                return
+            }
+            if hit_rect(RectI { x: ix + (aw + ag) * 2, y: ins.actions_y, w: aw, h: ins.actions_h }, px, py) {
+                push_undo(mut s)
+                let dup = clone_layer(s.project.layers[six])
+                dup.id = s.project.next_id
+                s.project.next_id = dup.id + 1
+                dup.name = "${shape_label(dup.kind)} ${dup.id}"
+                dup.x = clamp_f64(dup.x + 0.05, 0.05, 0.95)
+                dup.y = clamp_f64(dup.y + 0.05, 0.05, 0.95)
+                s.selected_id = add_layer(mut s.project, move dup)
+                push_toast(mut s, "Copied sticker!")
+                return
+            }
+            if hit_rect(RectI { x: ix + (aw + ag) * 3, y: ins.actions_y, w: aw, h: ins.actions_h }, px, py) {
+                push_undo(mut s)
+                try { let _ = s.project.layers.remove(six)? } catch { _ => () }
+                s.selected_id = if s.project.layers.len() > 0 { s.project.layers[s.project.layers.len() - 1].id } else { 0 }
+                push_toast(mut s, "Removed sticker.")
+                return
+            }
+            let pg = sc_i(6, sc)
+            let pw3 = (iw - pg * 2) / 3
+            if hit_rect(RectI { x: ix, y: ins.pins_y, w: pw3, h: ins.pins_h }, px, py) { pin_keyframe_at(mut s, 0.0); return }
+            if hit_rect(RectI { x: ix + pw3 + pg, y: ins.pins_y, w: pw3, h: ins.pins_h }, px, py) { pin_keyframe_at(mut s, s.play_time); return }
+            if hit_rect(RectI { x: ix + (pw3 + pg) * 2, y: ins.pins_y, w: pw3, h: ins.pins_h }, px, py) {
+                push_undo(mut s)
+                s.project.layers[six].keyframes.clear()
+                push_toast(mut s, "Cleared golden pins.")
+                return
+            }
+        }
+        return
+    }
+
+    // 4. Bottom Story Bar
+    let by0 = s.win_h - lay.bot_h
+    if py >= by0 {
+        let sh = compute_story_head(lay)
+        if hit_rect(sh.loop_rect, px, py) {
+            s.looping = !s.looping
+            return
+        }
+        for bi in 0..7u32 {
+            if hit_rect(RectI { x: sh.bg_x + bi.to_i32() * (sh.bg_w + sh.bg_gap), y: sh.y, w: sh.bg_w, h: sh.h }, px, py) {
+                push_undo(mut s)
+                s.project.bg_style = bi
+                push_toast(mut s, "Background: ${bg_label(bi)}!")
+                return
+            }
+        }
+        let tl = lay.timeline
+        if hit_rect(tl, px, py) {
+            s.scrubbing = true
+            s.playing = false
+            let pad8 = sc_i(8, sc)
+            let pct = clamp01((px - (tl.x + pad8)).to_f64() / std.num.max(tl.w - pad8 * 2, 1).to_f64())
+            s.play_time = pct * s.project.duration_s
+            return
+        }
+        return
+    }
+
+    // 5. Stage direct manipulation
+    if hit_test_stage_layer(s, px, py) is .Some(lid) {
+        s.selected_id = lid
+        if find_layer_index(s.project, lid) is .Some(six) {
+            let u = (px - lay.stage.x).to_f64() / lay.stage.w.to_f64()
+            let v = (py - lay.stage.y).to_f64() / lay.stage.h.to_f64()
+            s.drag_off_x = u - s.project.layers[six].x
+            s.drag_off_y = v - s.project.layers[six].y
+            s.dragging_layer = true
+            push_undo(mut s)
+        }
+    }
+}
+
+priv fn handle_event(mut s: StudioState, kind: i32, x: i32, y: i32, data: i32) needs { CamgPal, std.tasks.Tasks, std.sys.Fs } {
+    match kind {
+        1 => handle_click_down(mut s, x, y),
+        2 => {
+            s.dragging_layer = false
+            s.scrubbing = false
+            s.active_slider = 0
+        },
+        3 => {
+            s.hover_x = x
+            s.hover_y = y
+            if s.active_slider != 0 {
+                handle_slider_drag(mut s, x)
+            } else if s.scrubbing {
+                let lay = compute_layout(s.win_w, s.win_h, s.dpi, s.project.width, s.project.height)
+                let tl = lay.timeline
+                let pad8 = sc_i(8, lay.s)
+                let pct = clamp01((x - (tl.x + pad8)).to_f64() / std.num.max(tl.w - pad8 * 2, 1).to_f64())
+                s.play_time = pct * s.project.duration_s
+            } else if s.dragging_layer {
+                if find_layer_index(s.project, s.selected_id) is .Some(six) {
+                    let st = s.stage_rect
+                    let u = (x - st.x).to_f64() / st.w.to_f64()
+                    let v = (y - st.y).to_f64() / st.h.to_f64()
+                    s.project.layers[six].x = clamp_f64(u - s.drag_off_x, 0.02, 0.98)
+                    s.project.layers[six].y = clamp_f64(v - s.drag_off_y, 0.02, 0.98)
+                }
+            } else if s.rotating_layer {
+                if find_layer_index(s.project, s.selected_id) is .Some(six) {
+                    s.project.layers[six].rot_deg = s.rot_start_deg + (x - s.rot_start_x).to_f64() * 0.8
+                }
+            }
+        },
+        4 => {
+            if hit_test_stage_layer(s, x, y) is .Some(lid) {
+                s.selected_id = lid
+                if find_layer_index(s.project, lid) is .Some(six) {
+                    s.rotating_layer = true
+                    s.rot_start_x = x
+                    s.rot_start_deg = s.project.layers[six].rot_deg
+                }
+            }
+        },
+        5 => { s.rotating_layer = false },
+        6 => {
+            if hit_rect(s.stage_rect, x, y) {
+                if find_layer_index(s.project, s.selected_id) is .Some(six) {
+                    let factor = if data > 0 { 1.09 } else { 0.91 }
+                    s.project.layers[six].w = clamp_f64(s.project.layers[six].w * factor, 0.03, 0.95)
+                    s.project.layers[six].h = clamp_f64(s.project.layers[six].h * factor, 0.03, 0.55)
+                }
+            }
+        },
+        7 => {
+            if s.editing_text {
+                if x == 13 || x == 27 { s.editing_text = false }
+                else if x == 8 {
+                    if find_layer_index(s.project, s.selected_id) is .Some(six) {
+                        let t = s.project.layers[six].text.clone()
+                        if t.len() > 0 { s.project.layers[six].text = t[0..(t.len() - 1)].clone() }
+                    }
+                }
+                return
+            }
+            if x == 32 { s.playing = !s.playing }
+            else if x == 90 && y == 1 { do_undo(mut s) }
+            else if x == 89 && y == 1 { do_redo(mut s) }
+            else if x == 46 {
+                if find_layer_index(s.project, s.selected_id) is .Some(six) {
+                    push_undo(mut s)
+                    try { let _ = s.project.layers.remove(six)? } catch { _ => () }
+                    s.selected_id = if s.project.layers.len() > 0 { s.project.layers[s.project.layers.len() - 1].id } else { 0 }
+                }
+            }
+        },
+        8 => {
+            if s.editing_text && x >= 32 && x <= 126 {
+                if find_layer_index(s.project, s.selected_id) is .Some(six) {
+                    if s.project.layers[six].text.len() < 32 {
+                        let b = std.bytes.Bytes.with_capacity(1)
+                        b.push_byte(x.to_u8())
+                        try {
+                            let ch = b.to_str()?
+                            s.project.layers[six].text.push(ch)
+                        } catch { _ => () }
+                    }
+                }
+            }
+        },
+        9 => {
+            if hit_rect(s.stage_rect, x, y) {
+                push_undo(mut s)
+                let u = (x - s.stage_rect.x).to_f64() / s.stage_rect.w.to_f64()
+                let v = (y - s.stage_rect.y).to_f64() / s.stage_rect.h.to_f64()
+                let id = s.project.next_id
+                s.project.next_id = id + 1
+                let l = make_default_layer(id, SHAPE_SPARKLE, u, v, rgb(255, 31, 75))
+                s.selected_id = add_layer(mut s.project, move l)
+                push_toast(mut s, "POP! Crimson sparkle burst!")
+            }
+        },
+        10 => {
+            if x > 200 && y > 200 {
+                s.win_w = x
+                s.win_h = y
+            }
+        },
+        _ => (),
+    }
+}
+
+pub fn run_studio_loop(mut s: StudioState, max_frames: u32, shot_path: str) -> u8 needs { CamgPal, std.tasks.Tasks, std.sys.Fs } {
+    CamgPal.camg_ram_set_budget_mb(s.ram_budget_mb)
+    let title: [u8] = "Lossless Blood — Effortless 2D Motion Graphics (GPU + CPU + RAM + MCP)"
+    if CamgPal.camg_win_open(title, title.len(), s.win_w.to_u32(), s.win_h.to_u32()) != 0 {
+        return 2
+    }
+    s.dpi = CamgPal.camg_win_dpi()
+    if s.sync_path.len() > 0 {
+        if !(try { std.sys.Fs.exists(s.sync_path)? } catch { _ => false }) {
+            let _ = save_project_file(s.project, s.sync_path)
+        }
+        s.last_mtime_ms = file_mtime_ms(s.sync_path)
+    }
+
+    let ev = Vec.filled<i32>(4, 0i32)
+    let sz = Vec.filled<i32>(2, 0i32)
+    let last_ns = CamgPal.camg_now_ns()
+    let frames_done: u32 = 0
+
+    while true {
+        let running = true
+        while true {
+            let pr = CamgPal.camg_win_poll(mut ev)
+            if pr < 0 { running = false; break }
+            if pr == 0 { break }
+            handle_event(mut s, ev[0], ev[1], ev[2], ev[3])
+        }
+        if !running { break }
+
+        CamgPal.camg_win_size(mut sz)
+        if sz[0] > 200 && sz[1] > 200 {
+            s.win_w = sz[0]
+            s.win_h = sz[1]
+        }
+        s.dpi = CamgPal.camg_win_dpi()
+
+        // Live MCP Hot-Reload Sync
+        if s.sync_path.len() > 0 && frames_done % 15 == 0 {
+            let mt = file_mtime_ms(s.sync_path)
+            if mt > 0 && mt != s.last_mtime_ms {
+                s.last_mtime_ms = mt
+                if load_project_file(s.sync_path) is .Some(np) {
+                    s.project = np
+                    s.selected_id = if s.project.layers.len() > 0 { s.project.layers[s.project.layers.len() - 1].id } else { 0 }
+                    CamgPal.camg_ram_clear()
+                    push_toast(mut s, "AI Agent updated Lossless Blood live!")
+                }
+            }
+        }
+
+        let now_ns = CamgPal.camg_now_ns()
+        let dt = clamp_f64((now_ns - last_ns).to_f64() / 1_000_000_000.0, 0.0, 0.08)
+        last_ns = now_ns
+        if s.playing {
+            s.play_time = s.play_time + dt * s.play_speed
+            if s.play_time >= s.project.duration_s {
+                if s.looping { s.play_time = 0.0 }
+                else { s.play_time = s.project.duration_s; s.playing = false }
+            }
+        }
+
+        draw_studio(mut s)
+        frames_done = frames_done + 1
+
+        if max_frames > 0 && frames_done >= max_frames {
+            if shot_path.len() > 0 {
+                let pb: [u8] = shot_path
+                let _ = CamgPal.camg_ui_save_bmp(pb, pb.len())
+            }
+            break
+        }
+        CamgPal.camg_sleep_ms(8)
+    }
+
+    CamgPal.camg_win_close()
+    0
+}

@@ -1,0 +1,296 @@
+namespace bloodcamg
+
+// Pure Blood Animation Evaluator + FNV-1a Canonical Frame Hasher
+// Produces identical EvaluatedFrame data for BOTH D3D11 GPU & Multi-Core CPU backends!
+
+pub fn apply_easing(ease: u32, raw_t: f64) -> f64 {
+    let t = clamp01(raw_t)
+    match ease {
+        EASE_LINEAR => t,
+        EASE_SMOOTH => {
+            if t < 0.5 { 4.0 * t * t * t }
+            else {
+                let u = -2.0 * t + 2.0
+                1.0 - (u * u * u) * 0.5
+            }
+        },
+        EASE_BOUNCY => {
+            let c1 = 1.70158
+            let c3 = c1 + 1.0
+            let u = t - 1.0
+            1.0 + c3 * u * u * u + c1 * u * u
+        },
+        EASE_ELASTIC => {
+            if t <= 0.0 { 0.0 }
+            else if t >= 1.0 { 1.0 }
+            else {
+                let c4 = TAU / 3.0
+                2.0f64.pow(-10.0 * t) * ((t * 10.0 - 0.75) * c4).sin() + 1.0
+            }
+        },
+        EASE_SNAP => {
+            if t <= 0.0 { 0.0 }
+            else if t >= 1.0 { 1.0 }
+            else if t < 0.5 { 2.0f64.pow(20.0 * t - 10.0) * 0.5 }
+            else { (2.0 - 2.0f64.pow(-20.0 * t + 10.0)) * 0.5 }
+        },
+        _ => t,
+    }
+}
+
+pub struct EvalLayer {
+    kind: u32,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    rot_rad: f64,
+    opacity: f64,
+    glow: f64,
+    color: Color,
+    color2: Color,
+    extra: f64,
+    text: str,
+    src_id: u64,
+}
+
+pub struct EvalFrame {
+    time_s: f64,
+    width: u32,
+    height: u32,
+    bg_style: u32,
+    bg0: Color,
+    bg1: Color,
+    accent: Color,
+    vignette: f64,
+    layers: Vec<EvalLayer>,
+    frame_hash: u64,
+}
+
+@overflow(wrap)
+priv fn fnv_u64(h: u64, v: u64) -> u64 {
+    let x = h ^ v
+    x * 1099511628211u64
+}
+
+priv fn fnv_f64(h: u64, v: f64) -> u64 {
+    // Quantize to 0.0005 precision so identical frames hit the RAM cache reliably
+    let q = (v * 2000.0 + 0.5).to_i64()
+    fnv_u64(h, q.to_u64())
+}
+
+priv fn fnv_str(h: u64, s: str) -> u64 {
+    let acc = h
+    let b: [u8] = s
+    for i in 0..b.len() {
+        acc = fnv_u64(acc, b[i].to_u64())
+    }
+    acc
+}
+
+pub fn eval_layer_at(layer: Layer, t: f64) -> EvalLayer {
+    let x = layer.x
+    let y = layer.y
+    let scale = 1.0
+    let rot_deg = layer.rot_deg
+    let opacity = layer.opacity
+    let col = layer.color
+
+    // Step 1: Keyframe interpolation (if any golden pin diamonds exist)
+    let kn = layer.keyframes.len()
+    if kn == 1 {
+        let k = layer.keyframes[0]
+        x = k.x; y = k.y; scale = k.scale; rot_deg = k.rot_deg; opacity = k.opacity; col = k.color
+    } else if kn >= 2 {
+        // Find surrounding pair (keyframes kept sorted by time_s)
+        if t <= layer.keyframes[0].time_s {
+            let k = layer.keyframes[0]
+            x = k.x; y = k.y; scale = k.scale; rot_deg = k.rot_deg; opacity = k.opacity; col = k.color
+        } else if t >= layer.keyframes[kn - 1].time_s {
+            let k = layer.keyframes[kn - 1]
+            x = k.x; y = k.y; scale = k.scale; rot_deg = k.rot_deg; opacity = k.opacity; col = k.color
+        } else {
+            for i in 0..(kn - 1) {
+                let a = layer.keyframes[i]
+                let b = layer.keyframes[i + 1]
+                if t >= a.time_s && t <= b.time_s {
+                    let span = b.time_s - a.time_s
+                    let raw = if span > 0.0001 { (t - a.time_s) / span } else { 0.0 }
+                    let u = apply_easing(b.ease, raw)
+                    x = a.x + (b.x - a.x) * u
+                    y = a.y + (b.y - a.y) * u
+                    scale = a.scale + (b.scale - a.scale) * u
+                    rot_deg = a.rot_deg + (b.rot_deg - a.rot_deg) * u
+                    opacity = a.opacity + (b.opacity - a.opacity) * u
+                    col = color_lerp(a.color, b.color, u)
+                    break
+                }
+            }
+        }
+    }
+
+    // Step 2: Playful procedural motion preset layered on top!
+    let sp = if layer.speed < 0.05 { 1.0 } else { layer.speed }
+    let phase = (layer.id % 13).to_f64() * 0.65
+    let ph = t * sp * TAU * 0.5 + phase
+    let dx = 0.0
+    let dy = 0.0
+    let drot = 0.0
+    let dscale = 1.0
+
+    match layer.motion {
+        MOTION_STILL => (),
+        MOTION_BOUNCE => {
+            let s = (ph * 1.4).sin().abs()
+            dy = -s * 0.11
+            dscale = 0.94 + (1.0 - s) * 0.12
+        },
+        MOTION_SPIN => {
+            drot = t * sp * 90.0
+        },
+        MOTION_FLOAT => {
+            dy = (ph * 0.95).sin() * 0.048
+            dx = (ph * 0.55).cos() * 0.025
+            drot = (ph * 0.6).sin() * 5.0
+        },
+        MOTION_ZOOM => {
+            let p = (ph * 0.9).sin() * 0.5 + 0.5
+            dscale = 0.65 + p * 0.55
+        },
+        MOTION_WIGGLE => {
+            drot = (ph * 3.0).sin() * 16.0
+            dx = (ph * 1.5).cos() * 0.014
+        },
+        MOTION_ORBIT => {
+            dx = (ph * 0.9).cos() * 0.085
+            dy = (ph * 0.9).sin() * 0.11
+            drot = ph * 22.0
+        },
+        MOTION_SLIDE => {
+            dx = (ph * 0.75).sin() * 0.16
+        },
+        MOTION_PULSE => {
+            let b = (ph * 1.8).sin()
+            let beat = if b > 0.0 { b * b } else { 0.0 }
+            dscale = 0.92 + beat * 0.24
+        },
+        _ => (),
+    }
+
+    let final_scale = clamp_f64(scale * dscale, 0.1, 5.0)
+    EvalLayer {
+        kind: layer.kind,
+        x: x + dx,
+        y: y + dy,
+        w: layer.w * final_scale,
+        h: layer.h * final_scale,
+        rot_rad: (rot_deg + drot) * (PI / 180.0),
+        opacity: clamp01(opacity),
+        glow: clamp_f64(layer.glow, 0.0, 2.5),
+        color: col,
+        color2: layer.color2,
+        extra: layer.extra,
+        text: layer.text.clone(),
+        src_id: layer.id,
+    }
+}
+
+pub fn evaluate_frame(p: Project, time_s: f64) -> EvalFrame {
+    let t = clamp_f64(time_s, 0.0, p.duration_s)
+    let h: u64 = 14695981039346656037u64
+    h = fnv_u64(h, p.width.to_u64())
+    h = fnv_u64(h, p.height.to_u64())
+    h = fnv_u64(h, p.bg_style.to_u64())
+    h = fnv_u64(h, color_to_u32(p.bg0).to_u64())
+    h = fnv_u64(h, color_to_u32(p.bg1).to_u64())
+    h = fnv_u64(h, color_to_u32(p.accent).to_u64())
+    h = fnv_f64(h, p.vignette)
+    h = fnv_f64(h, t)
+
+    let out_layers = Vec.with_capacity<EvalLayer>(p.layers.len())
+    for i in 0..p.layers.len() {
+        let src = p.layers[i]
+        if !src.visible { continue }
+        if t < src.start_s || t > src.end_s { continue }
+        let el = eval_layer_at(src, t)
+        if src.fade_s > 0.001 {
+            let fin = clamp01((t - src.start_s) / src.fade_s)
+            let fout = clamp01((src.end_s - t) / src.fade_s)
+            let env = if fin < fout { fin } else { fout }
+            el.opacity = el.opacity * env
+        }
+        if el.opacity <= 0.002 { continue }
+        h = fnv_u64(h, el.kind.to_u64())
+        h = fnv_f64(h, el.x)
+        h = fnv_f64(h, el.y)
+        h = fnv_f64(h, el.w)
+        h = fnv_f64(h, el.h)
+        h = fnv_f64(h, el.rot_rad)
+        h = fnv_f64(h, el.opacity)
+        h = fnv_f64(h, el.glow)
+        h = fnv_u64(h, color_to_u32(el.color).to_u64())
+        h = fnv_u64(h, color_to_u32(el.color2).to_u64())
+        h = fnv_f64(h, el.extra)
+        if el.kind == SHAPE_TEXT {
+            h = fnv_str(h, el.text)
+        }
+        out_layers.push(move el)
+    }
+
+    EvalFrame {
+        time_s: t,
+        width: p.width,
+        height: p.height,
+        bg_style: p.bg_style,
+        bg0: p.bg0,
+        bg1: p.bg1,
+        accent: p.accent,
+        vignette: p.vignette,
+        layers: out_layers,
+        frame_hash: h,
+    }
+}
+
+pub fn pack_gpu_params(f: EvalFrame) -> Vec<f32> {
+    let p = Vec.with_capacity<f32>(12)
+    p.push(f.bg_style.to_f32())
+    p.push(f.time_s.to_f32())
+    p.push(f.vignette.to_f32())
+    p.push(f.bg0.r.to_f32() / 255.0f32)
+    p.push(f.bg0.g.to_f32() / 255.0f32)
+    p.push(f.bg0.b.to_f32() / 255.0f32)
+    p.push(f.bg1.r.to_f32() / 255.0f32)
+    p.push(f.bg1.g.to_f32() / 255.0f32)
+    p.push(f.bg1.b.to_f32() / 255.0f32)
+    p.push(f.accent.r.to_f32() / 255.0f32)
+    p.push(f.accent.g.to_f32() / 255.0f32)
+    p.push(f.accent.b.to_f32() / 255.0f32)
+    p
+}
+
+pub fn pack_gpu_layers(f: EvalFrame) -> (Vec<f32>, u32) {
+    let buf = Vec.with_capacity<f32>(f.layers.len() * 16)
+    let count: u32 = 0
+    for i in 0..f.layers.len() {
+        let l = f.layers[i]
+        if l.kind == SHAPE_TEXT { continue }
+        buf.push(l.kind.to_f32())
+        buf.push(l.x.to_f32())
+        buf.push(l.y.to_f32())
+        buf.push(l.w.to_f32())
+        buf.push(l.h.to_f32())
+        buf.push(l.rot_rad.to_f32())
+        buf.push(l.opacity.to_f32())
+        buf.push(l.glow.to_f32())
+        buf.push(l.color.r.to_f32() / 255.0f32)
+        buf.push(l.color.g.to_f32() / 255.0f32)
+        buf.push(l.color.b.to_f32() / 255.0f32)
+        buf.push(l.color.a.to_f32() / 255.0f32)
+        buf.push(l.color2.r.to_f32() / 255.0f32)
+        buf.push(l.color2.g.to_f32() / 255.0f32)
+        buf.push(l.color2.b.to_f32() / 255.0f32)
+        buf.push(l.extra.to_f32())
+        count = count + 1
+    }
+    (buf, count)
+}

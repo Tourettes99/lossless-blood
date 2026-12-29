@@ -1,0 +1,63 @@
+namespace bloodcamg
+
+test "hex color round-trip and lerp" {
+    let c = parse_hex_color("#ff4d82", rgb(0, 0, 0))
+    assert c.r == 255
+    assert c.g == 77
+    assert c.b == 130
+    assert color_to_hex(c) == "#ff4d82"
+    let mid = color_lerp(rgb(0, 0, 0), rgb(200, 100, 50), 0.5)
+    assert mid.r == 100
+    assert mid.g == 50
+    assert mid.b == 25
+}
+
+test "easing bounds and keyframe evaluation" {
+    assert apply_easing(EASE_LINEAR, 0.5) > 0.49 && apply_easing(EASE_LINEAR, 0.5) < 0.51
+    assert apply_easing(EASE_SMOOTH, 0.0) == 0.0
+    assert apply_easing(EASE_SMOOTH, 1.0) == 1.0
+    assert apply_easing(EASE_BOUNCY, 1.0) > 0.99
+    let p = build_template("bouncy_hello", 320, 180)
+    let f0 = evaluate_frame(p, 0.0)
+    let f1 = evaluate_frame(p, 1.2)
+    assert f0.frame_hash != f1.frame_hash
+    assert f0.layers.len() > 0
+}
+
+test "project json round-trip" {
+    let p = build_template("space_party", 640, 360)
+    let txt = encode_project_json(p)
+    let .Some(p2) = decode_project_json(txt) else { assert false; return }
+    assert p2.title == "Space Party"
+    assert p2.width == 640
+    assert p2.height == 360
+    assert p2.layers.len() == p.layers.len()
+    assert p2.bg_style == BG_STARFIELD
+}
+
+test "crc32 known vector and png magic" {
+    assert crc32_bytes(b"123456789") == 0xcbf43926u32
+    let p = build_template("neon_pulse", 64, 48)
+    let ef = evaluate_frame(p, 0.3)
+    let buf = Vec.filled<u8>(64u64 * 48u64 * 4, 0u8)
+    render_frame_cpu_single_bgra(ef, mut buf)
+    let png = encode_png_from_bgra(64, 48, buf.view_of())
+    assert png.len() > 100
+    assert png[0] == 0x89u8
+    assert png[1] == 80u8
+    assert png[2] == 78u8
+    assert png[3] == 71u8
+}
+
+test "all 6 templates and magic random" {
+    let names = template_names()
+    assert names.len() == 6
+    for i in 0..names.len() {
+        let p = build_template(names[i], 320, 180)
+        assert p.layers.len() >= 5
+    }
+    let m1 = build_magic_random(101, 320, 180)
+    let m2 = build_magic_random(202, 320, 180)
+    assert m1.layers.len() >= 5
+    assert m2.layers.len() >= 5
+}

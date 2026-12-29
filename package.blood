@@ -1,0 +1,32 @@
+Package {
+    name: "bloodcamg"
+    version: "1.0.0"
+    entry: "bloodcamg.main"
+    ffi: Ffi {
+        symbols: ["camg_*"]
+        windows: Link {
+            c_sources: ["native/camg_gpu.c", "native/camg_vector.c"]
+            c_flags: ["-O2", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN"]
+            libs: [
+                "user32",
+                "gdi32",
+                "gdiplus",
+                "ole32",
+                "dwmapi",
+                "kernel32",
+                "shell32",
+                "comdlg32",
+                "winmm",
+                "psapi",
+                "d3d11",
+                "d3dcompiler",
+                "dxgi",
+            ]
+        }
+    }
+    windows: Windows {
+        product: "Lossless Blood"
+        description: "Lossless Blood — Effortless 2D Motion Graphics Studio & MCP Server in Blood (D3D11 GPU + Multi-Core CPU + RAM Offload)"
+        company: "Lossless Blood"
+    }
+}
